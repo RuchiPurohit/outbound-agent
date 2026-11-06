@@ -580,10 +580,14 @@ export const STAGE_DOCUMENTS: Record<StageId, DocumentId[]> = {
   "follow-up-generation": ["doc-product", "doc-email-rules"],
 };
 
+/** Where a run wrote each client document, so a stage prompt can name the real file. */
+export type DocumentPaths = Partial<Record<DocumentId, string>>;
+let documentPaths: DocumentPaths = {};
+
 function header(setup: ClientSetup, title: string, stage: StageId): string {
   const profile = reader(setup, "profile");
   const files = [...setup.profile.referenceDocs as string[],
-    ...STAGE_DOCUMENTS[stage].map((id) => `${getSection(id)!.fileName} (client document)`)];
+    ...STAGE_DOCUMENTS[stage].map((id) => documentPaths[id] ?? `${getSection(id)!.fileName} (client document)`)];
   return `# ${title}
 
 <!-- Generated from the client setup page. Edit the inputs there, not this file. -->
@@ -997,9 +1001,13 @@ email step only after an explicit human send confirmation.
   },
 };
 
-/** The stage prompt for a client, built from its inputs plus the fixed rules. */
-export function buildStagePrompt(stageId: StageId, setup: ClientSetup): string {
-  return STAGE_BUILDERS[stageId](setup);
+/**
+ * The stage prompt for a client, built from its inputs plus the fixed rules. With `paths`, the
+ * prompt names the files a run wrote the client documents to instead of their bare names.
+ */
+export function buildStagePrompt(stageId: StageId, setup: ClientSetup, paths: DocumentPaths = {}): string {
+  documentPaths = paths;
+  try { return STAGE_BUILDERS[stageId](setup); } finally { documentPaths = {}; }
 }
 
 /** Labels of the inputs a stage prompt still needs (empty text or list fields). */

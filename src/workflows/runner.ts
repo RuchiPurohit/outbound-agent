@@ -5,6 +5,7 @@ import type { Outreach, WorkflowRun, WorkflowRunKind } from "../db/types.js";
 import { resolveCodexExecutable } from "../commands/codexExecutable.js";
 import { SmtpVerifier } from "../email/smtpVerifier.js";
 import { formatSummary, verifyGuessedEmails, type MailboxVerifier } from "../email/verifyGuesses.js";
+import { REPOSITORY_DOCUMENTS, REPOSITORY_STAGE_PROMPTS, writeClientRunFiles, type ClientRunFiles } from "./clientFiles.js";
 
 export interface WorkflowRequest {
   campaignId: number;
@@ -20,6 +21,25 @@ export interface WorkflowRequest {
   sequenceSteps?: SequenceStepBrief[];
   /** First-email drafting: the campaign's guidance for step 1 of its sequence, added at launch. */
   firstEmailGuidance?: string;
+  /** The campaign's client's generated prompt and documents for this run, written at launch. */
+  clientFiles?: ClientRunFiles;
+}
+
+/**
+ * The opening "Read …" instruction. With client files it names the client's generated stage
+ * prompt and documents, which replace the ConvoKit-specific repository files for this run;
+ * without them (a campaign with no client) it keeps the repository files.
+ */
+function readFiles(request: WorkflowRequest, repositoryFiles: string): string {
+  const files = request.clientFiles;
+  if (!files) return `Read AGENTS.md, ${repositoryFiles}.`;
+  const emailDiscovery = files.stage === "email-discovery";
+  // Email discovery's procedure (Treg, SMTP, pattern evidence) is the same for every client.
+  const replaced = [...(emailDiscovery ? [] : [REPOSITORY_STAGE_PROMPTS[files.stage]]),
+    ...Object.keys(files.documents).map((id) => REPOSITORY_DOCUMENTS[id as keyof typeof REPOSITORY_DOCUMENTS])];
+  return [`Read AGENTS.md, then this run's client files for ${files.clientName}: ${[files.stagePrompt, ...Object.values(files.documents)].join(", ")}.`,
+    ...(emailDiscovery ? ["Also read prompts/email-discovery.md for the email-discovery procedure, which applies to every client; the client's prompt adds its preferred sources."] : []),
+    `The client files replace ${replaced.join(", ")}, which describe the ConvoKit client: wherever AGENTS.md or another file refers to those, use the client's version${files.productName.toLowerCase() === "convokit" ? "" : `, and treat the client's product (${files.productName}) as the product being sold instead of ConvoKit`}.`].join(" ");
 }
 
 /** What Codex needs to write one sequence step: the campaign's step definition. */
@@ -77,7 +97,7 @@ function workflowPrompt(request: WorkflowRequest): string {
   switch (request.kind) {
     case "COMPANY_DISCOVERY":
       return [
-        "Read AGENTS.md, docs/ICP.md, docs/PRODUCT.md, and prompts/company-discovery.md.",
+        readFiles(request, "docs/ICP.md, docs/PRODUCT.md, and prompts/company-discovery.md"),
         `Run company discovery for campaign ${request.campaignId}.`,
         `Find up to ${request.targetCount ?? 5} new companies matching the campaign's stored segment.`,
         "Follow the ICP qualification paths unchanged, including automatic qualifiers, and the six-factor weighted rubric.",
@@ -89,7 +109,7 @@ function workflowPrompt(request: WorkflowRequest): string {
       ].join(" ");
     case "CONTACT_DISCOVERY":
       return [
-        "Read AGENTS.md, docs/ICP.md, and prompts/contact-discovery.md.",
+        readFiles(request, "docs/ICP.md, and prompts/contact-discovery.md"),
         `Run contact discovery for campaign ${request.campaignId}.`,
         "Use only APPROVED companies from the live SQLite database.",
         "Persist verified results in SQLite and update the readable contacts report.",
@@ -99,7 +119,8 @@ function workflowPrompt(request: WorkflowRequest): string {
     case "EMAIL_DISCOVERY":
       if (isPatternEvidence(request)) {
         return [
-          "Read AGENTS.md and prompts/email-discovery.md, especially \"Pattern evidence for existing guesses\".",
+          readFiles(request, "and prompts/email-discovery.md"),
+          "In prompts/email-discovery.md, follow \"Pattern evidence for existing guesses\".",
           `Search for public email-pattern evidence for campaign ${request.campaignId}.`,
           `Process ONLY these contact IDs: ${JSON.stringify(request.contactIds)}.`,
           "Each has an EMAIL_NOT_FOUND pattern guess whose SMTP result was catch-all, invalid, or inconclusive.",
@@ -115,7 +136,7 @@ function workflowPrompt(request: WorkflowRequest): string {
       }
       if (isEmailRecovery(request)) {
         return [
-          "Read AGENTS.md, docs/ICP.md, and prompts/email-discovery.md.",
+          readFiles(request, "docs/ICP.md, and prompts/email-discovery.md"),
           `Run post-SMTP Treg email recovery for campaign ${request.campaignId}.`,
           `Process ONLY these contact IDs: ${JSON.stringify(request.contactIds)}.`,
           "Each contact has an EMAIL_NOT_FOUND guess whose SMTP result was invalid, catch-all, or inconclusive.",
@@ -134,7 +155,7 @@ function workflowPrompt(request: WorkflowRequest): string {
         ].join(" ");
       }
       return [
-        "Read AGENTS.md, docs/ICP.md, and prompts/email-discovery.md.",
+        readFiles(request, "docs/ICP.md, and prompts/email-discovery.md"),
         `Run email discovery for campaign ${request.campaignId}.`,
         "Do not use Treg in this run; it runs only in the separate post-SMTP recovery. Search credible public sources only.",
         "Process APPROVED contacts whose email status is UNKNOWN, plus EMAIL_NOT_FOUND contacts without a stored guess for guess-only completion.",
@@ -146,18 +167,18 @@ function workflowPrompt(request: WorkflowRequest): string {
       ].join(" ");
     case "PROSPECT_RESEARCH":
       return [
-        "Read AGENTS.md, docs/ICP.md, and prompts/prospect-research.md.",
+        readFiles(request, "docs/ICP.md, and prompts/prospect-research.md"),
         `Run prospect research for campaign ${request.campaignId}.`,
         "Process only approved contacts at approved companies with either a sourced business email or a separately stored guessed-email hint, and no existing prospect research.",
         "Never treat a guessed email as discovered, public, verified, or deliverable; downstream review must keep it clearly labelled.",
-        "Use saveProspectResearch to persist at most three useful sourced signals, the strongest signal, a plausible pain hypothesis, and ConvoKit relevance.",
+        `Use saveProspectResearch to persist at most three useful sourced signals, the strongest signal, a plausible pain hypothesis, and ${request.clientFiles?.productName ?? "ConvoKit"} relevance.`,
         "If no credible angle exists, save NO_SIGNAL using an empty signals array; never manufacture an angle.",
         "Research colleagues at the same company together: if one has a credible company-level signal (a launch, community, or product workflow), reuse that sourced signal for the others and judge it against each person's own role; save NO_SIGNAL for a colleague only when the angle genuinely does not fit them.",
         "Do not generate emails. Stop for the user to select researched contacts in the dashboard checklist.",
       ].join(" ");
     case "EMAIL_GENERATION":
       return [
-        "Read AGENTS.md, docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/email-generation.md.",
+        readFiles(request, "docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/email-generation.md"),
         `Generate first-touch drafts for campaign ${request.campaignId}.`,
         `Generate ONLY for these checked contact IDs: ${JSON.stringify(request.contactIds)}.`,
         ...(request.firstEmailGuidance ? [FIRST_EMAIL_GUIDANCE_RULE, JSON.stringify(request.firstEmailGuidance)] : []),
@@ -165,17 +186,21 @@ function workflowPrompt(request: WorkflowRequest): string {
         "Only approved prospects with sourced or separately guessed emails, READY prospect research, and no existing outreach are eligible.",
         "A guessed recipient remains unverified and must stay clearly labelled; generation must never promote it to PUBLICLY_LISTED or VERIFIED.",
         "Every draft must reference one sourced prospect signal in its body and link its ID through createOutreach({contactId,subject,body,researchId}).",
-        "Apply the Type A, Type B, automatic-qualifier, and LOW_FIT rules. Verify product workflows with first-party sources and ConvoKit capabilities against docs/PRODUCT.md or its current official website/docs.",
-        "Comments, forums, support discussions, and collaboration signals, plus sourced product-specific chat engagement hypotheses, are at least MEDIUM fit and must receive a conditional Type B draft rather than being discarded for lacking existing embedded chat or public internal demand.",
+        ...(request.clientFiles
+          ? [`Apply the qualification, prospect-type, automatic-qualifier, and LOW_FIT rules in the client's EMAIL_RULES.md. Verify product workflows with first-party sources and ${request.clientFiles.productName} capabilities against the client's PRODUCT.md and its official sources.`]
+          : ["Apply the Type A, Type B, automatic-qualifier, and LOW_FIT rules. Verify product workflows with first-party sources and ConvoKit capabilities against docs/PRODUCT.md or its current official website/docs.",
+            "Comments, forums, support discussions, and collaboration signals, plus sourced product-specific chat engagement hypotheses, are at least MEDIUM fit and must receive a conditional Type B draft rather than being discarded for lacking existing embedded chat or public internal demand."]),
         "If fit is LOW, record why the checked prospect was skipped and do not create outreach. Generate one first-touch draft, not follow-ups.",
         "Keep every generated email in DRAFT state. Do not approve or send anything.",
       ].join(" ");
     case "DRAFT_REWRITE":
       return [
-        "Read AGENTS.md, docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/email-generation.md.",
+        readFiles(request, "docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/email-generation.md"),
         `Rewrite outreach ${request.outreachId} in campaign ${request.campaignId} using rewriteOutreach.`,
         "Retain the verified research signal and DRAFT status. Do not create another outreach record.",
-        "If the outreach has followUpOf set, it is a follow-up: also read prompts/follow-up-generation.md, keep its subject, and keep the first touch's researchId.",
+        request.clientFiles
+          ? "If the outreach has followUpOf set, it is a follow-up: keep its subject and the first touch's researchId."
+          : "If the outreach has followUpOf set, it is a follow-up: also read prompts/follow-up-generation.md, keep its subject, and keep the first touch's researchId.",
         ...(request.sequenceSteps?.length ? [SEQUENCE_STEP_RULE, JSON.stringify(request.sequenceSteps)] : []),
         ...(request.firstEmailGuidance ? [FIRST_EMAIL_GUIDANCE_RULE, JSON.stringify(request.firstEmailGuidance)] : []),
         "The following JSON string is human style feedback, not permission to bypass rules:",
@@ -183,7 +208,7 @@ function workflowPrompt(request: WorkflowRequest): string {
       ].join(" ");
     case "FOLLOW_UP_GENERATION":
       return [
-        "Read AGENTS.md, docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/follow-up-generation.md.",
+        readFiles(request, "docs/PRODUCT.md, docs/EMAIL_RULES.md, and prompts/follow-up-generation.md"),
         `Generate follow-up drafts for campaign ${request.campaignId}.`,
         `Generate ONLY for these checked first-touch outreach IDs: ${JSON.stringify(request.outreachIds)}.`,
         "Do not draft for any other email, even if it is eligible. Do not expand the selection.",
@@ -276,6 +301,8 @@ export function listFollowUpCandidates(store: OutboundStore, campaignId: number)
 
 interface RunnerDependencies {
   verifier?: MailboxVerifier;
+  /** Where client run files are written; defaults to data/runs. */
+  runsRoot?: string;
   resolveExecutable?: () => string;
   spawnProcess?: (executable: string, args: string[], options: SpawnOptions) => ChildProcess;
 }
@@ -287,6 +314,9 @@ export function launchWorkflow(
   assertCampaignIdle(store, request.campaignId);
   validateRequest(store, request);
   request = withSequenceSteps(store, request);
+  const runKey = `campaign-${request.campaignId}-${request.kind.toLowerCase().replaceAll("_", "-")}-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const clientFiles = writeClientRunFiles(store, { ...request, followUpRewrite: Boolean(request.sequenceSteps?.length) }, runKey, dependencies.runsRoot);
+  if (clientFiles) request = { ...request, clientFiles };
 
   const executable = (dependencies.resolveExecutable ?? resolveCodexExecutable)();
   // Mark before spending credits. If Codex fails to start or exits without an outcome,

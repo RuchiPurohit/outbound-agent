@@ -137,9 +137,12 @@ and stage inputs, so a capability or segment is entered once. Each stage builds
 its prompt from those inputs plus the fixed workflow and safety rules the
 dashboard enforces, and points to the client documents it reads. Preview, copy,
 or download any prompt or document as Markdown. On first start, a **ConvoKit** client is created from today's
-prompts and docs, and existing campaigns are attached to it. Workflows still run
-the hand-written files in `prompts/` and `docs/` for now; the generated prompts
-and documents are for review until they replace them.
+prompts and docs, and existing campaigns are attached to it. Each workflow run
+writes its campaign's client's stage prompt and documents to `data/runs/<run>/`
+and Codex reads those instead of the ConvoKit files in `prompts/` and `docs/`;
+the folder also records exactly what the run was given. Email discovery keeps
+`prompts/email-discovery.md` for its procedure, which is the same for every
+client.
 
 The campaigns page is at `/campaigns`. From there
 you can create a campaign for a client, launch company/contact/email discovery, inspect

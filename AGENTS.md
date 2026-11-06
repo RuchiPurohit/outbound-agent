@@ -14,6 +14,19 @@ using its existing capabilities.
 
 Local scripts provide deterministic operations and persistence.
 
+## Clients and precedence
+
+Each campaign sells one client's product. A dashboard run names that client's
+generated files under `data/runs/<run>/`: the stage prompt plus the client's
+PRODUCT.md, ICP.md, and EMAIL_RULES.md. For that run they replace
+`docs/PRODUCT.md`, `docs/ICP.md`, `docs/EMAIL_RULES.md`, and the matching
+`prompts/*.md` file, and they take precedence over the ConvoKit-specific parts
+of this file: the product name, the messaging-fit gate, target roles, and the
+email structure and signature. Everything else here (approval gates, research
+honesty, email discovery, sending, and safety rules) applies to every client.
+The `docs/` and `prompts/` files describe the ConvoKit client and are used only
+for runs without client files.
+
 ## Workflow
 
 The workflow is:
@@ -242,9 +255,11 @@ The dashboard's Clients page stores per-client inputs for each funnel stage
 and for the client's documents (PRODUCT.md, ICP.md, EMAIL_RULES.md) in
 `src/prompts/clientSetup.ts`, and builds stage prompts and documents from them.
 Each shared input (capabilities, segments, templates) feeds every document and
-prompt that needs it. The generated prompts and documents are not yet used by
-workflows: runs still read the files in `prompts/` and `docs/`, which must not be
-removed until the generated versions replace them.
+prompt that needs it. Every dashboard run for a campaign with a client writes
+that client's stage prompt and documents to `data/runs/<run>/` and reads them
+instead of `prompts/` and `docs/` (see "Clients and precedence"). Email discovery
+also keeps `prompts/email-discovery.md` for its shared procedure. The `prompts/`
+and `docs/` files remain for runs without a client; do not remove them yet.
 Fixed rules the code enforces (approval gates, contact and follow-up limits,
 score factors, email patterns) stay in the builders, not in client inputs.
 
