@@ -21,6 +21,12 @@ export interface SetupField {
   max?: number;
   /** Optional inputs never count as missing. */
   optional?: boolean;
+  /** Subheading the input appears under in its section. */
+  group?: string;
+  /** For the AI context center: where and how to research this input. */
+  research?: string;
+  /** Example shown in an empty input. */
+  placeholder?: string;
   /** The value for the ConvoKit client, taken from today's prompts and docs. */
   convokit: FieldValue;
 }
@@ -46,7 +52,36 @@ export interface SetupSection {
   fields: SetupField[];
 }
 
+export const STEP_KINDS = {
+  email: "Email (threaded reply)",
+  linkedin: "LinkedIn task",
+  call: "Call task",
+  task: "Other manual task",
+} as const;
+export type StepKind = keyof typeof STEP_KINDS;
+export const MAX_SEQUENCE_STEPS = 8;
+export const DEFAULT_STEP_DELAY_DAYS = 7;
+
+/** One step after the first email. Email steps are drafted; task steps are done by the human. */
+export interface SequenceStep {
+  kind: StepKind;
+  /** Days after the previous step was sent or completed. */
+  delayDays: number;
+  name: string;
+  /** Email steps: the template or goal. Task steps: what the human should do. */
+  instructions: string;
+  /** Email steps only, e.g. "Prefer 90–130 words and never exceed 150". */
+  length: string;
+}
+
 export type ClientSetup = Record<SectionId, Record<string, FieldValue>>;
+
+/** A campaign's sequence: guidance for its first emails (step 1) and the steps after them. */
+export interface CampaignSequence {
+  /** Campaign-specific guidance for first emails, applied within the client's email rules. */
+  firstEmailGuidance: string;
+  steps: SequenceStep[];
+}
 
 const SCORE_FACTORS = [
   ["workflowFit", "Messaging workflow fit", 30],
@@ -57,26 +92,103 @@ const SCORE_FACTORS = [
   ["liveProduct", "Live-product evidence", 10],
 ] as const;
 
+const FOLLOW_UP_1 = "Hi <first name>,\n\nI turned <the idea from the first email, in 3–6 words> into something you can try in 30 seconds, no signup:\n\nhttps://convokit.app/demo?for=<Company>&s=<scenario>\n\nIt opens on <the scenario>. <One sentence tying it to the prospect's product.> You play both sides: type on the left and it lands on the right instantly, with typing indicators and history. Scan the QR code to make your phone the second screen.\n\n<Optional, only when it fits: one sentence on a confirmed capability.>\n\nConvoKit gives you a ready-made chat layer, so <Company> can add this in a day instead of building it from scratch. The code behind it is on the same page.\n\nIf it's not a priority right now, a quick \"not now\" is completely fine.\n\nRuchi\nhttps://convokit.app/";
+const FOLLOW_UP_2 = "Hi <first name>,\n\nLast note from me on this. Two quick options:\n\n1. If <the workflow from the first email> isn't on <Company>'s roadmap, is there someone else who owns <collaboration / messaging / support>? Happy to send them the demo instead.\n2. If the timing is just off, I'll leave it here. The demo stays up:\n   https://convokit.app/demo?for=<Company>&s=<scenario>\n\nEither way, thanks for reading.\n\nRuchi\nhttps://convokit.app/";
+
 export const SECTIONS: readonly SetupSection[] = [
   {
     id: "profile",
-    title: "Client profile",
-    summary: "Who you are selling for. Every stage prompt uses these details.",
+    title: "Company profile",
+    fileName: "COMPANY_PROFILE.md",
+    summary: "Who you sell for: offering, customers, value, competition, and outreach settings. Every research and drafting stage reads it.",
     fields: [
-      { key: "productName", label: "Product name", kind: "text", convokit: "ConvoKit" },
-      { key: "productWebsite", label: "Product website", kind: "text", convokit: "https://convokit.app/" },
-      { key: "productSummary", label: "What the product is", kind: "textarea",
-        convokit: "ConvoKit is hosted chat infrastructure for teams that want chat as a feature, not as their core product. Customers can build and control their own product UI on top of ConvoKit's backend." },
-      { key: "capabilities", label: "Confirmed capabilities", kind: "list", help: "Only what the client has confirmed. Prompts may mention nothing else.",
+      { key: "companyDomain", label: "Company domain", kind: "text", group: "Company", convokit: "convokit.app",
+        research: "The domain of the website you were given, without https:// or paths." },
+      { key: "companyName", label: "Company name", kind: "text", group: "Company", convokit: "ConvoKit",
+        research: "The company's own name as written on its site." },
+      { key: "productName", label: "Product name", kind: "text", group: "Company", convokit: "ConvoKit",
+        research: "The product being sold, as named on the site; same as the company name when there is one product." },
+      { key: "productWebsite", label: "Product website", kind: "text", group: "Company", convokit: "https://convokit.app/",
+        research: "The product's homepage URL." },
+      { key: "productSummary", label: "Company overview", kind: "textarea", group: "Offering",
+        research: "Homepage, product and about pages: 3–5 sentences on what the company provides, for whom, and how.",
+        convokit: "ConvoKit provides hosted conversation (chat) infrastructure for product teams that want to launch chat without building and operating their own messaging backend. It offers a Conversation API for managing users, conversations, participants, and messages, plus realtime delivery and operational tooling through an admin dashboard. ConvoKit emphasizes secure token handoff so app secrets remain server-side, while clients receive scoped user access. It also provides client SDKs and UI options across multiple platforms to help teams ship chat features faster." },
+      { key: "highlights", label: "Top highlighted products or services", kind: "list", group: "Offering",
+        help: "Format each as: Name | what it does.",
+        research: "Product, features, and solutions pages: the 3–6 products or features the site highlights most, as \"Name | what it does\".",
+        convokit: ["Conversation API | Create app users, conversations, participants, and messages through one consistent API contract.",
+          "Realtime delivery | Deliver message updates without building and operating socket infrastructure.",
+          "Secure token handoff | Keep app secrets server-side by exchanging app credentials for scoped user tokens.",
+          "Admin dashboard | Operate chat with workflows for managing apps, credentials, test users, and conversation visibility.",
+          "SDKs and UI libraries | Ship client implementations across mobile and web, including ready-made UI components."] },
+      { key: "howItWorks", label: "What they deliver / how it works", kind: "list", group: "Offering",
+        research: "Docs, how-it-works, and getting-started pages: the steps a customer takes and what they get.",
+        convokit: ["Teams get hosted messaging infrastructure \u201cbehind your product,\u201d including APIs and realtime message delivery.",
+          "Use the Conversation API to create users, conversations, participants, and send messages.",
+          "Configure realtime delivery so clients receive message updates without custom socket operations.",
+          "Implement token handoff: your backend exchanges app credentials for scoped user tokens.",
+          "Clients authenticate with user tokens and then obtain realtime tokens for live messaging.",
+          "Use the admin dashboard as a control plane for operational workflows like credential rotation and inspection.",
+          "Use platform-specific SDKs (e.g., mobile and web) and optional UI libraries to integrate faster."] },
+      { key: "pricing", label: "Pricing model summary", kind: "textarea", group: "Offering",
+        research: "The pricing page: plan names, prices, billing basis, and limits. If pricing is not public, say so.",
+        convokit: "Starter: $99/month (10,000 monthly active users) with unlimited apps included.\nGrowth: $299/month (50,000 monthly active users); Scale: $799/month (200,000 monthly active users)." },
+      { key: "icpSummary", label: "Ideal customer profile", kind: "textarea", group: "Customer profile",
+        research: "Who the site, customers, and pricing tiers point to: company type, size, stage, and situation.",
+        convokit: "Product teams (including SaaS and consumer apps) launching production chat features who need hosted APIs and realtime delivery without owning the messaging backend; organizations pricing tiers map to monthly active users (10k/50k/200k) and support \u201cunlimited apps\u201d per organization." },
+      { key: "buyerRoles", label: "Target roles (buyer vs user)", kind: "textarea", group: "Customer profile",
+        research: "Who decides and pays (buyer) versus who uses the product day to day (users), from the site's audience and docs.",
+        convokit: "Buyer\u2014CTO/VP Engineering, Head of Product, or Engineering Manager owning platform decisions; User\u2014backend engineers implementing token handoff and API integration, plus frontend/mobile engineers using SDKs/UI components; support/ops teams using the admin dashboard for investigation." },
+      { key: "locations", label: "Selling locations and industries", kind: "textarea", group: "Customer profile",
+        research: "Regions, languages, currencies, and industries the site names. If none are stated, say \"Not explicitly stated\" and give the general applicability.",
+        convokit: "Not explicitly stated on the site; general applicability to any teams building consumer or B2B software with embedded chat." },
+      { key: "antiPersonas", label: "Anti-personas / bad fit", kind: "textarea", group: "Customer profile",
+        research: "Who the product is clearly not for, from its positioning, limits, and what it does not do.",
+        convokit: "Teams that require full self-hosted control of messaging infrastructure (ConvoKit is positioned as hosted). Teams needing channel-agnostic omnichannel messaging across external messaging platforms are not explicitly described here; ConvoKit is described as an in-app conversation/chat layer behind a product." },
+      { key: "painPoints", label: "Pain points", kind: "list", group: "Key benefits & outcomes",
+        research: "The problems the site says it solves for customers.",
+        convokit: ["Avoid building and maintaining a full messaging backend (API + realtime + ops).",
+          "Keep application secrets out of client apps via secure token handoff.",
+          "Reduce engineering effort to integrate chat across mobile, web, and server stacks.",
+          "Improve support and engineering troubleshooting with operational visibility into conversation state.",
+          "Prevent heavy operational burden by using an admin control plane for chat management."] },
+      { key: "valueProps", label: "Value proposition", kind: "list", group: "Key benefits & outcomes",
+        research: "The outcomes and benefits the site promises.",
+        convokit: ["Faster launch of production-ready chat by outsourcing messaging infrastructure to ConvoKit.",
+          "Secure auth model: app secrets remain on the backend while clients use scoped tokens.",
+          "Lower operational overhead by providing realtime delivery and an admin dashboard for ongoing management.",
+          "Scalable pricing per organization with tiers based on monthly active users and included unlimited apps."] },
+      { key: "advantage", label: "Advantage over competitors", kind: "textarea", group: "Unique characteristics",
+        research: "How the site positions itself against alternatives (comparison pages, \"why us\", build-vs-buy).",
+        convokit: "ConvoKit positions itself as hosted chat infrastructure that combines a Conversation API, realtime delivery, secure token handoff, SDKs/UI libraries, and an admin dashboard \u201ccontrol plane\u201d in one system. How they compete: it competes with other messaging/chat infrastructure providers by reducing build-vs-buy effort and operational complexity while keeping secure authentication practices and cross-platform integrations in-house through ConvoKit." },
+      { key: "competitors", label: "Primary competitors", kind: "textarea", group: "Unique characteristics",
+        research: "Competitors named on the site (comparison or alternatives pages), then reputable third-party listings such as G2 or Capterra, with sources. If none are named, describe the competitor category.",
+        convokit: "Competitor landscape: Typically competes with other chat/conversation API and realtime messaging infrastructure providers focused on in-app messaging for product teams." },
+      { key: "socialProof", label: "Social proof", kind: "list", group: "Social proof", optional: true,
+        help: "Customer names, results, and testimonials, with the person's name and title when possible.",
+        research: "Customer logos, case studies, and testimonials: customer name, specific result, and the quoted person's name and title. Never invent; mark not found if the site has none.",
+        convokit: [] },
+      { key: "cta", label: "CTA", kind: "text", group: "Other details",
+        research: "The primary call to action on the homepage (e.g. \"Start 7-day trial\", \"Book a demo\").",
+        convokit: "Start 7-day trial" },
+      { key: "researchLimitations", label: "Research limitations", kind: "textarea", group: "Other details", optional: true,
+        research: "Pages you could not open and points you could not find, and why. Filled automatically from inputs you mark not found.",
+        convokit: "Some first-party subpages (e.g., /about, /products) were not accessible via the browsing tool, so this profile relies primarily on the accessible root site and accessible first-party legal/pricing pages." },
+      { key: "profileSources", label: "Sources", kind: "list", group: "Other details",
+        research: "Every page this profile relies on, one URL per line.",
+        convokit: ["https://convokit.app/", "https://convokit.app/pricing", "https://convokit.app/privacy"] },
+      { key: "capabilities", label: "Confirmed capabilities", kind: "list", group: "Outreach settings", help: "Only what the client has confirmed. Emails may claim nothing else, even if the profile above mentions it.",
+        research: "Specific things the product does today, stated on the site (features, platforms, integrations). Roadmap, beta, or \"coming soon\" items go in not-yet-available.",
         convokit: ["hosted conversation APIs", "participant management and access controls", "realtime message delivery",
           "custom UI support", "Flutter support", "React web support", "React Native support",
           "webhooks, including event delivery suitable for analytics integrations",
           "signed, retried message.created webhooks that carry the message and its recipient IDs, so a customer can notify recipients by email or Slack in their own product",
           "audit trails"] },
-      { key: "notYetAvailable", label: "Not yet available (never mention)", kind: "list", optional: true,
+      { key: "notYetAvailable", label: "Not yet available (never mention)", kind: "list", optional: true, group: "Outreach settings",
+        research: "Roadmap, beta, waitlist, or \"coming soon\" items the site mentions.",
         convokit: ["email notifications to a team when a website visitor writes in the chat widget's support inbox"] },
-      { key: "senderName", label: "Sender name (signature)", kind: "text", convokit: "Ruchi" },
-      { key: "referenceDocs", label: "Other files to read first", kind: "list", optional: true,
+      { key: "senderName", label: "Sender name (signature)", kind: "text", group: "Outreach settings", convokit: "Ruchi" },
+      { key: "referenceDocs", label: "Other files to read first", kind: "list", optional: true, group: "Outreach settings",
         help: "Repository paths. The client's Product profile, ICP, and Email rules documents are listed automatically.",
         convokit: ["AGENTS.md"] },
     ],
@@ -239,10 +351,10 @@ export const SECTIONS: readonly SetupSection[] = [
   {
     id: "follow-up-generation",
     title: "Follow-up generation",
-    summary: "Drafts Follow-up 1 and later Follow-up 2 for checked sent emails.",
+    summary: "Drafts the next email step of each campaign's sequence for checked sent emails.",
     source: "prompts/follow-up-generation.md",
     fields: [
-      { key: "demoLink", label: "Link both follow-ups carry", kind: "text", convokit: "https://convokit.app/demo?for=<Company>&s=<scenario>" },
+      { key: "demoLink", label: "Link every follow-up email carries", kind: "text", convokit: "https://convokit.app/demo?for=<Company>&s=<scenario>" },
       { key: "scenarios", label: "Demo scenarios (scenario: use for → opens on)", kind: "list",
         help: "Leave empty when the link has no per-segment variant.", optional: true,
         convokit: ["agent-review: agent platforms, AI coding and dev tools, internal-tool builders → an agent that finished a change but skipped two failing tests, and a teammate deciding whether to ship it or rerun",
@@ -251,14 +363,18 @@ export const SECTIONS: readonly SetupSection[] = [
           "support: products whose customers contact a support team → a customer starting a chat with support",
           "community: edtech, cohorts, communities → a cohort thread where members ask about this week's lesson",
           "(omit s): anything else → a live chat with a visitor"] },
-      { key: "followUp1Length", label: "Follow-up 1 length", kind: "text", convokit: "Prefer 90–130 words and never exceed 150" },
-      { key: "followUp1", label: "Follow-up 1 template", kind: "textarea",
-        convokit: "Hi <first name>,\n\nI turned <the idea from the first email, in 3–6 words> into something you can try in 30 seconds, no signup:\n\nhttps://convokit.app/demo?for=<Company>&s=<scenario>\n\nIt opens on <the scenario>. <One sentence tying it to the prospect's product.> You play both sides: type on the left and it lands on the right instantly, with typing indicators and history. Scan the QR code to make your phone the second screen.\n\n<Optional, only when it fits: one sentence on a confirmed capability.>\n\nConvoKit gives you a ready-made chat layer, so <Company> can add this in a day instead of building it from scratch. The code behind it is on the same page.\n\nIf it's not a priority right now, a quick \"not now\" is completely fine.\n\nRuchi\nhttps://convokit.app/" },
-      { key: "followUp2Length", label: "Follow-up 2 length", kind: "text", convokit: "Prefer 50–90 words and never exceed 110" },
-      { key: "followUp2", label: "Follow-up 2 template", kind: "textarea",
-        convokit: "Hi <first name>,\n\nLast note from me on this. Two quick options:\n\n1. If <the workflow from the first email> isn't on <Company>'s roadmap, is there someone else who owns <collaboration / messaging / support>? Happy to send them the demo instead.\n2. If the timing is just off, I'll leave it here. The demo stays up:\n   https://convokit.app/demo?for=<Company>&s=<scenario>\n\nEither way, thanks for reading.\n\nRuchi\nhttps://convokit.app/" },
       { key: "bannedPhrases", label: "Banned phrases", kind: "list",
         convokit: ["just checking in", "bumping this", "following up on my last email"] },
+      { key: "delayDays", label: "Default wait between follow-ups (days)", kind: "number", min: 0, max: 90,
+        help: "New campaigns start with Follow-up 1 and Follow-up 2 below, this many days apart.", convokit: 7 },
+      { key: "followUp1Name", label: "Follow-up 1 name", kind: "text", convokit: "Follow-up 1: live demo" },
+      { key: "followUp1Length", label: "Follow-up 1 length", kind: "text", convokit: "Prefer 90–130 words and never exceed 150" },
+      { key: "followUp1", label: "Follow-up 1 template", kind: "textarea", convokit: FOLLOW_UP_1 },
+      { key: "followUp2Name", label: "Follow-up 2 name", kind: "text", optional: true, convokit: "Follow-up 2: close the loop" },
+      { key: "followUp2Length", label: "Follow-up 2 length", kind: "text", optional: true,
+        convokit: "Prefer 50–90 words and never exceed 110. It is the last email in the sequence" },
+      { key: "followUp2", label: "Follow-up 2 template", kind: "textarea", optional: true,
+        help: "Leave empty for a single follow-up.", convokit: FOLLOW_UP_2 },
     ],
   },
 ];
@@ -281,6 +397,12 @@ export const DOCUMENTS: readonly SetupSection[] = [
       { key: "demo", label: "Live demo description", kind: "textarea", optional: true,
         convokit: "A no-signup demo runs at https://convokit.app/demo. The visitor plays both people in a real ConvoKit conversation: they type in the left window and it arrives in the right window instantly, with typing indicators and history. A QR code makes their phone the second screen. The client code behind it is shown on the same page. Demo messages are deleted after 15 minutes." },
       { key: "demoLinkRules", label: "Demo link rules", kind: "list", optional: true,
+        help: "How to fill each part of the demo link (set under Follow-up generation) for a prospect, one rule per part. "
+          + "Example: with the link https://acme.com/demo?company=<Company>&usecase=<scenario>, the rules could be "
+          + "\"company: the prospect's name as they write it (HubSpot, not hubspot)\" and "
+          + "\"usecase: sales for revenue teams, support for help desks; leave it out when neither fits\". "
+          + "For prospect Pat at HubSpot, that gives https://acme.com/demo?company=HubSpot&usecase=sales. Leave empty if the link has no parts to fill.",
+        placeholder: "company: the prospect's name as they write it (HubSpot, not hubspot)\nusecase: sales for revenue teams, support for help desks; leave it out when neither fits",
         convokit: ["`for` puts the company's name in the page headings. Use the company's own capitalization (`ToolJet`, not `tooljet`); only letters, digits, spaces, and hyphens are shown.",
           "`s` picks one scenario per segment. Omit it when no scenario fits; the page then shows the generic live chat."] },
       { key: "claimLimits", label: "Claim limits", kind: "textarea",
@@ -372,10 +494,68 @@ export function getSection(id: string): SetupSection | undefined {
 const blankValue = (field: SetupField): FieldValue =>
   field.kind === "list" ? [] : field.kind === "text" || field.kind === "textarea" ? "" : field.convokit;
 
+
+/**
+ * The email steps a new campaign starts with, from the client's follow-up rules: Follow-up 1,
+ * and Follow-up 2 when the client has a template for it, each the client's default wait apart.
+ */
+export function defaultSequenceFromSetup(setup: ClientSetup): SequenceStep[] {
+  const rules = setup["follow-up-generation"];
+  const text = (key: string) => String(rules[key] ?? "").trim();
+  const wait = Number.isInteger(rules.delayDays) ? rules.delayDays as number : DEFAULT_STEP_DELAY_DAYS;
+  const step = (n: 1 | 2): SequenceStep => ({ kind: "email", delayDays: wait, name: text(`followUp${n}Name`) || `Follow-up ${n}`,
+    length: text(`followUp${n}Length`), instructions: text(`followUp${n}`) });
+  return text("followUp2") ? [step(1), step(2)] : [step(1)];
+}
+
+/** ConvoKit's default follow-ups, used for campaigns without a client. */
+export function defaultSequence(): SequenceStep[] {
+  return defaultSequenceFromSetup(defaultSetup("convokit"));
+}
+
 /** The inputs for a client: ConvoKit's current values, or blanks for a new client. */
 export function defaultSetup(kind: "convokit" | "blank"): ClientSetup {
-  return Object.fromEntries(ALL_SECTIONS.map((section) => [section.id, Object.fromEntries(section.fields
-    .map((field) => [field.key, kind === "convokit" ? field.convokit : blankValue(field)]))])) as ClientSetup;
+  const sections = Object.fromEntries(ALL_SECTIONS.map((section) => [section.id, Object.fromEntries(section.fields
+    .map((field) => [field.key, kind === "convokit" ? field.convokit : blankValue(field)]))]));
+  return sections as ClientSetup;
+}
+
+function validStep(value: unknown): SequenceStep | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const step = value as Record<string, unknown>;
+  if (typeof step.kind !== "string" || !(step.kind in STEP_KINDS)) return undefined;
+  if (typeof step.delayDays !== "number" || !Number.isInteger(step.delayDays) || step.delayDays < 0 || step.delayDays > 90) return undefined;
+  return { kind: step.kind as StepKind, delayDays: step.delayDays, name: String(step.name ?? ""),
+    instructions: String(step.instructions ?? ""), length: String(step.length ?? "") };
+}
+
+const validSteps = (value: unknown[]): SequenceStep[] =>
+  value.map(validStep).filter((step): step is SequenceStep => !!step).slice(0, MAX_SEQUENCE_STEPS);
+
+/** A campaign's stored sequence, or the standard one when none is stored or it is unreadable. */
+export function parseCampaignSequence(stored: string | null): CampaignSequence {
+  try {
+    const raw = stored ? JSON.parse(stored) as { firstEmailGuidance?: unknown; steps?: unknown } : undefined;
+    if (raw && Array.isArray(raw.steps)) {
+      return { firstEmailGuidance: typeof raw.firstEmailGuidance === "string" ? raw.firstEmailGuidance : "", steps: validSteps(raw.steps) };
+    }
+  } catch { /* fall through to the standard sequence */ }
+  return { firstEmailGuidance: "", steps: defaultSequence() };
+}
+
+/**
+ * The follow-up steps an older client's stored settings describe: a sequence saved on the
+ * client, or one built from its Follow-up 1 and Follow-up 2 templates. Undefined when the
+ * settings describe neither. Used once to give existing campaigns their own sequence.
+ */
+export function sequenceFromClientSettings(stored: unknown): SequenceStep[] | undefined {
+  const raw = (stored && typeof stored === "object" ? stored : {}) as Record<string, Record<string, unknown> | undefined> & { sequence?: unknown };
+  if (Array.isArray(raw.sequence)) return validSteps(raw.sequence);
+  const legacy = raw["follow-up-generation"];
+  if (!legacy || typeof legacy.followUp1 !== "string" || !legacy.followUp1.trim()) return undefined;
+  // Older settings had templates without names or a wait; fill those from ConvoKit's defaults.
+  const defaults = defaultSetup("convokit")["follow-up-generation"];
+  return defaultSequenceFromSetup(resolveSetup({ ...raw, "follow-up-generation": { ...defaults, followUp2: "", ...legacy } }));
 }
 
 const validValue = (field: SetupField, value: unknown): value is FieldValue => {
@@ -388,10 +568,108 @@ const validValue = (field: SetupField, value: unknown): value is FieldValue => {
 /** Reads stored inputs, filling any missing or malformed field with its blank value. */
 export function resolveSetup(stored: unknown): ClientSetup {
   const raw = (stored && typeof stored === "object" ? stored : {}) as Record<string, Record<string, unknown> | undefined>;
-  return Object.fromEntries(ALL_SECTIONS.map((section) => [section.id, Object.fromEntries(section.fields.map((field) => {
+  const sections = Object.fromEntries(ALL_SECTIONS.map((section) => [section.id, Object.fromEntries(section.fields.map((field) => {
     const value = raw[section.id]?.[field.key];
     return [field.key, validValue(field, value) ? value : blankValue(field)];
-  }))])) as ClientSetup;
+  }))]));
+  return sections as ClientSetup;
+}
+
+/**
+ * Parses the sequence editor. Rows arrive as parallel arrays; a row marked for removal or
+ * left completely blank is dropped.
+ */
+export function parseSequenceForm(form: { getAll(name: string): string[]; get(name: string): string | null }): CampaignSequence {
+  const kinds = form.getAll("kind");
+  const removed = new Set(form.getAll("remove"));
+  const steps: SequenceStep[] = [];
+  kinds.forEach((kind, index) => {
+    const name = (form.getAll("name")[index] ?? "").trim();
+    const instructions = (form.getAll("instructions")[index] ?? "").replace(/\r\n/g, "\n").trim();
+    const length = (form.getAll("length")[index] ?? "").trim();
+    if (removed.has(String(index)) || (!name && !instructions)) return;
+    if (!(kind in STEP_KINDS)) throw new Error(`Step ${steps.length + 2}: choose a step type`);
+    const delayDays = Number(form.getAll("delayDays")[index]);
+    if (!Number.isInteger(delayDays) || delayDays < 0 || delayDays > 90) {
+      throw new Error(`Step ${steps.length + 2}: wait must be a whole number of days from 0 to 90`);
+    }
+    if (!name || name.length > 120) throw new Error(`Step ${steps.length + 2}: give it a name (up to 120 characters)`);
+    if (instructions.length > 10_000 || length.length > 300) throw new Error(`Step ${steps.length + 2} is too long`);
+    steps.push({ kind: kind as StepKind, delayDays, name, instructions, length: kind === "email" ? length : "" });
+  });
+  if (steps.length > MAX_SEQUENCE_STEPS) throw new Error(`A sequence can have at most ${MAX_SEQUENCE_STEPS} steps after the first email`);
+  const firstEmailGuidance = (form.get("firstEmailGuidance") ?? "").replace(/\r\n/g, "\n").trim();
+  if (firstEmailGuidance.length > 5000) throw new Error("Keep the first-email guidance under 5000 characters");
+  return { firstEmailGuidance, steps };
+}
+
+/** Problems that would leave a step without what it needs, for the sequence's status badge. */
+export function sequenceIssues(steps: SequenceStep[]): string[] {
+  return steps.flatMap((step, index) => !step.instructions.trim()
+    ? [`Step ${index + 2} (${step.name}) has no ${step.kind === "email" ? "template" : "instructions"}`] : []);
+}
+
+/** Inputs only the user can fill: the AI context center never sets them. */
+export const MANUAL_ONLY_FIELDS = new Set(["profile.senderName"]);
+
+/** Inputs whose values are the same for every client: blank ones get ConvoKit's value when context is generated. */
+export const STANDARD_FIELDS = new Set([
+  "profile.referenceDocs", "email-discovery.addressSources", "email-discovery.patternEvidenceSources",
+  "linkedin-profile-research.searchQuery", "linkedin-profile-research.matchRule", "linkedin-profile-research.notProfiles",
+  "email-generation.bannedPhrases", "follow-up-generation.bannedPhrases",
+]);
+
+/** Factual inputs the context center may set only with at least one source URL. */
+export const SOURCED_FIELDS = new Set([
+  "profile.productSummary", "profile.highlights", "profile.howItWorks", "profile.pricing", "profile.competitors",
+  "profile.socialProof", "profile.cta", "profile.capabilities", "profile.notYetAvailable",
+  "doc-product.officialSources", "doc-product.demo",
+]);
+
+/**
+ * Company-profile points every context run must cover: each must be filled or reported as
+ * not found with a reason, so no point is silently skipped.
+ */
+export const PROFILE_RESEARCH_FIELDS = [
+  "companyDomain", "companyName", "productName", "productWebsite", "productSummary", "highlights", "howItWorks", "pricing",
+  "icpSummary", "buyerRoles", "locations", "antiPersonas", "painPoints", "valueProps", "advantage", "competitors",
+  "socialProof", "cta", "profileSources", "capabilities", "notYetAvailable",
+].map((key) => `profile.${key}`);
+
+/** Checks a value proposed for an input (e.g. by the AI context center) and normalizes it. */
+export function coerceFieldValue(sectionId: SectionId, key: string, value: unknown): FieldValue {
+  const field = getSection(sectionId)?.fields.find((item) => item.key === key);
+  if (!field) throw new Error(`Unknown input ${sectionId}.${key}`);
+  if (field.kind === "list") {
+    if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) throw new Error(`${field.label} must be a list of strings`);
+    const items = value.map((item) => item.trim()).filter(Boolean);
+    if (items.length > 60 || items.some((item) => item.length > 1000)) throw new Error(`${field.label}: at most 60 items of up to 1000 characters`);
+    return items;
+  }
+  if (field.kind === "number") {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < (field.min ?? 0) || value > (field.max ?? 10_000)) {
+      throw new Error(`${field.label} must be a whole number from ${field.min ?? 0} to ${field.max ?? 10_000}`);
+    }
+    return value;
+  }
+  if (field.kind === "checkbox") {
+    if (typeof value !== "boolean") throw new Error(`${field.label} must be true or false`);
+    return value;
+  }
+  if (typeof value !== "string") throw new Error(`${field.label} must be text`);
+  const text = value.replace(/\r\n/g, "\n").trim();
+  if (text.length > (field.kind === "text" ? 1000 : 10_000)) throw new Error(`${field.label} is too long`);
+  return text;
+}
+
+/** True when an input holds nothing yet: empty text or an empty list. */
+export function isBlankValue(value: FieldValue | undefined): boolean {
+  return value === undefined || (Array.isArray(value) ? value.length === 0 : typeof value === "string" && !value.trim());
+}
+
+/** Every input as "<section>.<key>", in page order, with its definition. */
+export function allFields(): { id: string; section: SetupSection; field: SetupField }[] {
+  return ALL_SECTIONS.flatMap((section) => section.fields.map((field) => ({ id: `${section.id}.${field.key}`, section, field })));
 }
 
 /** Parses one section's form submission; throws a readable error for invalid input. */
@@ -441,20 +719,27 @@ function reader(setup: ClientSetup, sectionId: SectionId) {
 }
 
 /** Which client documents each stage reads, matching what the runner gives it today. */
-export const STAGE_DOCUMENTS: Record<StageId, DocumentId[]> = {
-  "company-discovery": ["doc-icp", "doc-product"],
-  "contact-discovery": ["doc-icp"],
+/** A generated client document: the company profile, or one of the three document sections. */
+export type GeneratedDocumentId = DocumentId | "profile";
+
+export const STAGE_DOCUMENTS: Record<StageId, GeneratedDocumentId[]> = {
+  "company-discovery": ["profile", "doc-icp", "doc-product"],
+  "contact-discovery": ["profile", "doc-icp"],
   "linkedin-profile-research": [],
   "email-discovery": ["doc-icp"],
-  "prospect-research": ["doc-icp"],
-  "email-generation": ["doc-product", "doc-email-rules"],
-  "follow-up-generation": ["doc-product", "doc-email-rules"],
+  "prospect-research": ["profile", "doc-icp"],
+  "email-generation": ["profile", "doc-product", "doc-email-rules"],
+  "follow-up-generation": ["profile", "doc-product", "doc-email-rules"],
 };
+
+/** Where a run wrote each client document, so a stage prompt can name the real file. */
+export type DocumentPaths = Partial<Record<GeneratedDocumentId, string>>;
+let documentPaths: DocumentPaths = {};
 
 function header(setup: ClientSetup, title: string, stage: StageId): string {
   const profile = reader(setup, "profile");
   const files = [...setup.profile.referenceDocs as string[],
-    ...STAGE_DOCUMENTS[stage].map((id) => `${getSection(id)!.fileName} (client document)`)];
+    ...STAGE_DOCUMENTS[stage].map((id) => documentPaths[id] ?? `${getSection(id)!.fileName} (client document)`)];
   return `# ${title}
 
 <!-- Generated from the client setup page. Edit the inputs there, not this file. -->
@@ -825,9 +1110,10 @@ Process ONLY the sent first-touch outreach IDs checked in the dashboard. An
 empty selection authorizes no drafting.
 
 1. Each ID must be a first touch with status SENT. Skip REPLIED and BOUNCED.
-2. \`nextFollowUpStep(id)\` returns 1, 2, or undefined (skip).
-3. Read the first touch, its cited signal, the prospect research, and for
-   Follow-up 2 also Follow-up 1, so the closing email does not repeat it.
+2. \`nextFollowUpStep(id)\` returns the sequence step to write (1 is the step
+   after the first email), or undefined (skip). Only email steps are drafted.
+3. Read the first touch, its cited signal, the prospect research, and every
+   earlier follow-up in the thread, so a later email does not repeat them.
 
 ## Link
 
@@ -837,23 +1123,15 @@ Pick the scenario that matches the company's segment:
 
 ${s.bullets("scenarios")}
 ` : ""}
-## Follow-up 1
+## Sequence
 
-${s.text("followUp1Length")}.
+Each campaign has its own sequence (its Sequence tab): step 1 is the first email,
+followed by up to 8 email or manual task steps, each after its own wait. The
+drafting request lists, for every selected email, the step to write with its
+name, length rule, and template. Follow those. Manual task steps (LinkedIn,
+call, other) are done by the human and never drafted.
 
-\`\`\`text
-${s.text("followUp1")}
-\`\`\`
-
-## Follow-up 2
-
-${s.text("followUp2Length")}. It is the last email in the sequence.
-
-\`\`\`text
-${s.text("followUp2")}
-\`\`\`
-
-## Both follow-ups
+## Every follow-up email
 
 - Start with \`Hi <first name>,\` and end with \`${profile.text("senderName")}\` and
   \`${profile.text("productWebsite")}\` on separate lines.
@@ -869,24 +1147,29 @@ ${s.bullets("bannedPhrases")}
 Use \`createFollowUp({outreachId, body})\` to store one DRAFT; the subject, step,
 and cited signal are set automatically so it threads under the first touch.
 Write \`data/campaign-<id>-follow-ups.md\`. Never send, schedule, or approve.
-Follow-up 1 unlocks 7 days after the first touch and Follow-up 2 7 days after
-Follow-up 1, each only after an explicit human send confirmation.
+Each step unlocks its wait after the previous step was sent or completed, and an
+email step only after an explicit human send confirmation.
 `;
   },
 };
 
-/** The stage prompt for a client, built from its inputs plus the fixed rules. */
-export function buildStagePrompt(stageId: StageId, setup: ClientSetup): string {
-  return STAGE_BUILDERS[stageId](setup);
+/**
+ * The stage prompt for a client, built from its inputs plus the fixed rules. With `paths`, the
+ * prompt names the files a run wrote the client documents to instead of their bare names.
+ */
+export function buildStagePrompt(stageId: StageId, setup: ClientSetup, paths: DocumentPaths = {}): string {
+  documentPaths = paths;
+  try { return STAGE_BUILDERS[stageId](setup); } finally { documentPaths = {}; }
 }
 
 /** Labels of the inputs a stage prompt still needs (empty text or list fields). */
 export function missingInputs(sectionId: SectionId, setup: ClientSetup): string[] {
-  return getSection(sectionId)!.fields.filter((field) => {
+  const fields = getSection(sectionId)!.fields.filter((field) => {
     const value = setup[sectionId][field.key];
     return !field.optional && ((field.kind === "list" && (value as string[]).length === 0)
       || ((field.kind === "text" || field.kind === "textarea") && !String(value).trim()));
   }).map(({ label }) => label);
+  return fields;
 }
 
 // ---------------------------------------------------------------------------
@@ -909,7 +1192,105 @@ function scenarioTable(lines: string[]): string {
     })].join("\n");
 }
 
-const DOCUMENT_BUILDERS: Record<DocumentId, (setup: ClientSetup) => string> = {
+const DOCUMENT_BUILDERS: Record<GeneratedDocumentId, (setup: ClientSetup) => string> = {
+  profile: (setup) => {
+    const p = reader(setup, "profile");
+    const list = (key: string, numbered = false) => p.has(key) ? p.bullets(key, numbered) : p.bullets(key);
+    const social = setup.profile.socialProof as string[];
+    const limitations = String(setup.profile.researchLimitations ?? "").trim();
+    return `# Company profile: ${p.text("companyName")}
+
+<!-- Generated from the client setup page. Edit the inputs there, not this file. -->
+
+## Company domain
+
+${p.text("companyDomain")}
+
+## Company name
+
+${p.text("companyName")}
+
+## Offering
+
+### Company overview
+
+${p.text("productSummary")}
+
+### Top highlighted products or services
+
+${list("highlights", true)}
+
+### What they deliver / how it works
+
+${list("howItWorks")}
+
+### Pricing model summary
+
+${p.text("pricing")}
+
+## Customer profile
+
+### Ideal customer profile
+
+${p.text("icpSummary")}
+
+### Target roles (buyer vs user)
+
+${p.text("buyerRoles")}
+
+### Selling locations and industries
+
+${p.text("locations")}
+
+### Anti-personas / bad fit
+
+${p.text("antiPersonas")}
+
+## Key benefits & outcomes
+
+### Pain points
+
+${list("painPoints")}
+
+### Value proposition
+
+${list("valueProps")}
+
+## Unique characteristics
+
+### Advantage over competitors
+
+${p.text("advantage")}
+
+### Primary competitors
+
+${p.text("competitors")}
+
+## Social proof
+
+${social.length ? p.bullets("socialProof") : "No customer names, results, or testimonials found on the site."}
+
+## Other details
+
+### CTA
+
+${p.text("cta")}
+
+### Additional information
+${limitations ? `\nResearch limitations: ${limitations}\n` : ""}
+Sources:
+
+${list("profileSources")}
+
+## For outreach
+
+This profile is context for research and drafting. Emails may claim only these
+confirmed capabilities, never other details above unless they are listed here:
+
+${p.bullets("capabilities")}
+${(setup.profile.notYetAvailable as string[]).length ? `\nNot yet available (never mention):\n\n${p.bullets("notYetAvailable")}\n` : ""}`;
+  },
+
   "doc-product": (setup) => {
     const profile = reader(setup, "profile");
     const d = reader(setup, "doc-product");
@@ -942,6 +1323,7 @@ ${demo}
 
 Link format: \`${followUp.text("demoLink")}\`
 ${(setup["doc-product"].demoLinkRules as string[]).length ? `\n${d.bullets("demoLinkRules")}\n` : ""}${scenarios.length ? `\n${scenarioTable(scenarios)}\n` : ""}` : ""}
+
 ## Not yet available
 
 ${notYet.length ? `Do not mention these in outreach until this file lists them as confirmed:\n\n${profile.bullets("notYetAvailable")}` : "Nothing is listed. Still mention only the confirmed capabilities above."}
@@ -1171,31 +1553,40 @@ ${email.bullets("bannedPhrases")}
 
 Each follow-up is its own outreach record linked to the first touch, replies in
 the same thread (\`Re: <original subject>\`), keeps the first touch's cited
-signal, and needs explicit human approval and send confirmation. Follow-up 1 can
-be sent 7 days after the first touch and Follow-up 2 7 days after Follow-up 1,
-and neither once the prospect is marked as replied. There is no third follow-up.
+signal, and needs explicit human approval and send confirmation. Each campaign
+has its own sequence (its Sequence tab): the steps after the first email, each
+an email or a manual task with its own wait and template. Each step unlocks its
+wait after the previous step was sent or completed, and no step runs once the
+prospect is marked as replied or the first email bounced. A drafting request
+lists the step to write.
 
-Both follow-ups carry exactly one link (${followUp.text("demoLink")}), never claim
-the recipient read, opened, clicked, or ignored an earlier email, and never use:
+Every follow-up email carries exactly one link (${followUp.text("demoLink")}),
+never claims the recipient read, opened, clicked, or ignored an earlier email,
+and never uses:
 
 ${followUp.bullets("bannedPhrases")}
 
-### Follow-up 1
+### Default follow-up emails
+
+A new campaign's sequence starts with these, ${followUp.num("delayDays")} day(s) apart. Each campaign can
+then change its own steps.
+
+#### ${followUp.text("followUp1Name")}
 
 ${followUp.text("followUp1Length")}.
 
 \`\`\`text
 ${followUp.text("followUp1")}
 \`\`\`
+${String(setup["follow-up-generation"].followUp2 ?? "").trim() ? `
+#### ${followUp.text("followUp2Name")}
 
-### Follow-up 2
-
-${followUp.text("followUp2Length")}. It is the last email in the sequence.
+${followUp.text("followUp2Length")}.
 
 \`\`\`text
 ${followUp.text("followUp2")}
 \`\`\`
-
+` : ""}
 ## Persistence and human review
 
 Record fit (\`HIGH\`, \`MEDIUM\`, or \`LOW\`), prospect type, the sales thesis, 2–4
@@ -1209,6 +1600,6 @@ ${notesBlock(setup, "doc-email-rules")}`;
 };
 
 /** A client document (e.g. ICP.md) built from its inputs and related stage inputs. */
-export function buildDocument(id: DocumentId, setup: ClientSetup): string {
+export function buildDocument(id: GeneratedDocumentId, setup: ClientSetup): string {
   return DOCUMENT_BUILDERS[id](setup);
 }

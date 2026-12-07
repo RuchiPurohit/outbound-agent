@@ -137,9 +137,31 @@ and stage inputs, so a capability or segment is entered once. Each stage builds
 its prompt from those inputs plus the fixed workflow and safety rules the
 dashboard enforces, and points to the client documents it reads. Preview, copy,
 or download any prompt or document as Markdown. On first start, a **ConvoKit** client is created from today's
-prompts and docs, and existing campaigns are attached to it. Workflows still run
-the hand-written files in `prompts/` and `docs/` for now; the generated prompts
-and documents are for review until they replace them.
+prompts and docs, and existing campaigns are attached to it. Each workflow run
+writes its campaign's client's stage prompt and documents to `data/runs/<run>/`
+and Codex reads those instead of the ConvoKit files in `prompts/` and `docs/`;
+the folder also records exactly what the run was given. Email discovery keeps
+`prompts/email-discovery.md` for its procedure, which is the same for every
+client.
+
+**AI context center.** On a client, **Generate context from website** starts a
+Codex run that reads the product website (plus any extra pages you list) and
+fills every input it can support: profile, documents, and stages, with source
+URLs for every fact. The **Company profile** follows a fixed format (company
+domain and name; offering: overview, top products or services, how it works,
+pricing; customer profile: ICP, buyer vs user roles, locations and industries,
+anti-personas; pain points and value proposition; advantage over competitors and
+primary competitors; social proof; CTA; research limitations and sources) and is
+generated as `COMPANY_PROFILE.md` for every research and drafting stage. The run
+must cover every one of those points: each is filled or reported as **not
+found** with a reason, which shows on the page and in Research limitations. Filled inputs show **AI-filled** with their sources; edit
+them or click **Confirm** (or **Confirm all** per section). Inputs you set
+yourself are never overwritten: a different finding appears beside them as a
+suggestion you can use or dismiss. Standard inputs that are the same for every
+client get today's defaults, and the sender name is always yours. Email
+drafting stays paused for that client until you confirm its capabilities, so no
+email claims something the product owner has not confirmed. Running it again
+refreshes only inputs that are still AI-filled.
 
 The campaigns page is at `/campaigns`. From there
 you can create a campaign for a client, launch company/contact/email discovery, inspect
@@ -198,18 +220,30 @@ the existing `data/campaign-*.md` ignore pattern.
 
 ### Follow-ups
 
-Sent first touches move to the **Sent & follow-ups** tab. Each gets at most two
-threaded follow-ups, drafted one at a time for the emails you check:
+Each campaign has its own **Sequence** tab (Pipeline · Sequence · Sent &
+follow-ups), laid out as a timeline like Apollo's. **Step 1 · First email** takes
+optional guidance for this campaign's segment, passed to first-email drafting
+within the client's email rules. Up to 8 more steps follow, joined by wait chips
+("Send email in 7 days", "Task due in 3 days"); add steps between or after,
+move them up or down, or remove them, then **Save changes**. A step is either an
+**email** (drafted for the emails you check on Sent & follow-ups and sent as a
+reply in the same thread) or a **manual task** (LinkedIn, call, or other) that
+you do yourself and record there with **Mark done** or **Skip step**; the next
+step's wait starts then. A step some prospects already reached keeps its type.
+
+A new campaign starts with its client's **default follow-ups**: Follow-up 1 and
+(optionally) Follow-up 2 from the client's Follow-up generation rules on the
+Clients page, the client's default wait apart. **Reset to client defaults** on
+the Sequence tab rebuilds a campaign's steps from them. ConvoKit's defaults are
+two emails, 7 days apart:
 
 1. **Follow-up 1** shares the live demo (`https://convokit.app/demo?for=<Company>&s=<scenario>`,
-   scenario per segment in [docs/PRODUCT.md](docs/PRODUCT.md)). Sendable 7 days
-   after the first email.
+   scenario per segment in [docs/PRODUCT.md](docs/PRODUCT.md)).
 2. **Follow-up 2** closes the loop: a referral ask or a polite stop, with the
-   same demo link. It can be drafted once Follow-up 1 is sent and is sendable 7
-   days after it.
+   same demo link.
 
-Both follow the templates in [docs/EMAIL_RULES.md](docs/EMAIL_RULES.md), stay
-`DRAFT` until you approve them, and are cancelled by **Mark as replied**.
+Email steps stay `DRAFT` until you approve them, and **Mark as replied** or
+**Mark as bounced** stops the whole sequence.
 
 **Approve all follow-up drafts** on the Sent emails card approves every
 follow-up draft shown there (after a browser confirmation) as `READY_TO_SEND`;

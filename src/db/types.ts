@@ -1,4 +1,4 @@
-import type { ClientSetup } from "../prompts/clientSetup.js";
+import type { CampaignSequence, ClientSetup, FieldValue } from "../prompts/clientSetup.js";
 
 export type CampaignStatus = "DRAFT" | "ACTIVE" | "PAUSED" | "COMPLETED";
 export type ReviewStatus = "DISCOVERED" | "APPROVED" | "REJECTED";
@@ -24,7 +24,7 @@ export type GuessSource = "PATTERN" | "TREG_CATCH_ALL";
 export type EmailRecoveryOutcome = "VERIFIED" | "CATCH_ALL_CANDIDATE" | "NOT_FOUND";
 export type OutreachStatus = "DRAFT" | "APPROVED" | "READY_TO_SEND" | "SENT" | "REPLIED" | "BOUNCED" | "REJECTED";
 export type WorkflowRunKind = "COMPANY_DISCOVERY" | "CONTACT_DISCOVERY" | "EMAIL_DISCOVERY"
-  | "PROSPECT_RESEARCH" | "EMAIL_GENERATION" | "DRAFT_REWRITE" | "FOLLOW_UP_GENERATION";
+  | "PROSPECT_RESEARCH" | "EMAIL_GENERATION" | "DRAFT_REWRITE" | "FOLLOW_UP_GENERATION" | "CLIENT_CONTEXT";
 export type WorkflowRunStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
 
 export interface Campaign {
@@ -35,6 +35,30 @@ export interface Campaign {
   status: CampaignStatus;
   /** The client this campaign sells for; null only before the default client is attached. */
   clientId: number | null;
+  /** First-email guidance and the steps after it, for this campaign's segment. */
+  sequence: CampaignSequence;
+}
+
+/**
+ * Where a client input's value came from, when the AI context center set or suggested it.
+ * An input with no entry was entered or confirmed by the user.
+ */
+export interface FieldContext {
+  /**
+   * AI: the input holds an AI-filled value awaiting confirmation. SUGGESTED: the user's value is
+   * kept and `value` is the AI's alternative. NOT_FOUND: research could not support it; see `reason`.
+   */
+  state: "AI" | "SUGGESTED" | "NOT_FOUND";
+  reason?: string;
+  sources: string[];
+  value?: FieldValue;
+  runId: number | null;
+  at: string;
+}
+
+export interface ClientContext {
+  /** Keyed by "<section>.<key>". */
+  fields: Record<string, FieldContext>;
 }
 
 /** A client whose product is sold, with its per-stage prompt inputs. */
@@ -42,6 +66,7 @@ export interface Client {
   id: number;
   name: string;
   setup: ClientSetup;
+  context: ClientContext;
   createdAt: string;
   updatedAt: string;
 }
@@ -140,7 +165,8 @@ export interface Outreach {
   bounceDetail: string | null;
 }
 
-export type FollowUpStep = 1 | 2;
+/** A step after the first email in a campaign's sequence, 1-based. */
+export type FollowUpStep = number;
 
 export type DeliveryStatus = "PREPARING" | "SENDING" | "SENT" | "FAILED" | "UNCERTAIN";
 
@@ -186,7 +212,9 @@ export interface ProspectResearch {
 
 export interface WorkflowRun {
   id: number;
-  campaignId: number;
+  /** Null only for client-level runs (CLIENT_CONTEXT), which set clientId instead. */
+  campaignId: number | null;
+  clientId: number | null;
   kind: WorkflowRunKind;
   status: WorkflowRunStatus;
   details: string | null;

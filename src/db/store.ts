@@ -1,21 +1,51 @@
 import type { SqliteDatabase } from "./database.js";
 import { randomUUID } from "node:crypto";
 import { patternCandidates } from "../email/guessPatterns.js";
-import { defaultSetup, resolveSetup, type ClientSetup, type FieldValue, type SectionId } from "../prompts/clientSetup.js";
+import {
+  allFields, coerceFieldValue, DEFAULT_STEP_DELAY_DAYS, defaultSetup, defaultSequence, defaultSequenceFromSetup, getSection,
+  isBlankValue, MANUAL_ONLY_FIELDS, parseCampaignSequence, PROFILE_RESEARCH_FIELDS, resolveSetup, sequenceFromClientSettings,
+  SOURCED_FIELDS, STANDARD_FIELDS,
+  type CampaignSequence, type ClientSetup, type FieldValue, type SectionId, type SequenceStep,
+} from "../prompts/clientSetup.js";
 import type {
   Campaign, CampaignStatus, ChatFeatureStatus, ChatImplementation, Company, CompanyScoreBreakdown,
   Contact, EmailGuessConfidence, EmailGuessPattern, EmailRecoveryOutcome, EmailStatus, FollowUpStep, GuessVerification, Outreach, ResearchRecord,
-  ReviewStatus, WorkflowRun, WorkflowRunKind, ProspectResearch, EmailDelivery, Suppression, Client,
+  ReviewStatus, WorkflowRun, WorkflowRunKind, ProspectResearch, EmailDelivery, Suppression, Client, ClientContext, FieldContext,
 } from "./types.js";
 
 type Row = Record<string, unknown>;
 const now = (): string => new Date().toISOString();
 
-export const FOLLOW_UP_DELAY_DAYS = 7;
+const addDays = (iso: string, days: number): Date => new Date(new Date(iso).getTime() + days * 24 * 60 * 60 * 1000);
 
-/** When a follow-up to a sent first touch may be sent. */
-export function followUpDueAt(sentAt: string): Date {
-  return new Date(new Date(sentAt).getTime() + FOLLOW_UP_DELAY_DAYS * 24 * 60 * 60 * 1000);
+/** A manual task step the human marked done or skipped. */
+export interface SequenceTaskCompletion {
+  step: number;
+  status: "DONE" | "SKIPPED";
+  note: string | null;
+  completedAt: string;
+}
+
+/** One step after the first email, with where the prospect is in it. */
+export interface SequenceStepState {
+  /** 1-based position after the first email; follow-up emails store it as followUpStep. */
+  step: number;
+  def: SequenceStep;
+  /** The step's current (non-rejected) email, for email steps that have a draft. */
+  email?: Outreach;
+  completion?: SequenceTaskCompletion;
+  status: "SENT" | "DONE" | "SKIPPED" | "CURRENT" | "UPCOMING";
+  /** For the current step: when it may be sent or done. */
+  dueAt?: Date;
+}
+
+export interface SequenceState {
+  steps: SequenceStepState[];
+  current?: SequenceStepState;
+  /** Every step was sent, done, or skipped. */
+  done: boolean;
+  /** The prospect replied or the first email bounced, so no further step runs. */
+  stopped: boolean;
 }
 
 /** Local date and time a follow-up unlocks, e.g. "Oct 13, 2026, 2:34 PM". */
@@ -106,11 +136,12 @@ export interface ContactRecipient {
 export class OutboundStore {
   public constructor(private readonly db: SqliteDatabase) {}
 
-  createCampaign(input: { name: string; segment: string; status?: CampaignStatus; clientId?: number }): Campaign {
-    if (input.clientId !== undefined) this.requireClient(input.clientId);
+  createCampaign(input: { name: string; segment: string; status?: CampaignStatus; clientId?: number; sequence?: CampaignSequence }): Campaign {
+    const client = input.clientId === undefined ? undefined : this.requireClient(input.clientId);
+    const sequence = input.sequence ?? { firstEmailGuidance: "", steps: client ? defaultSequenceFromSetup(client.setup) : defaultSequence() };
     const result = this.db.prepare(`
-      INSERT INTO campaigns (name, segment, created_at, status, client_id) VALUES (?, ?, ?, ?, ?)
-    `).run(input.name, input.segment, now(), input.status ?? "DRAFT", input.clientId ?? null);
+      INSERT INTO campaigns (name, segment, created_at, status, client_id, sequence) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(input.name, input.segment, now(), input.status ?? "DRAFT", input.clientId ?? null, JSON.stringify(sequence));
     return this.getCampaign(Number(result.lastInsertRowid))!;
   }
 
@@ -123,8 +154,25 @@ export class OutboundStore {
       const client = this.listClients()[0] ?? this.createClient({ name: "ConvoKit", setup: defaultSetup("convokit") });
       this.db.prepare("UPDATE campaigns SET client_id = ? WHERE client_id IS NULL").run(client.id);
       this.backfillConvokitClient();
+      this.backfillCampaignSequences();
       return this.getClient(client.id)!;
     })();
+  }
+
+  /**
+   * Gives each campaign created before campaigns had sequences its own copy of the sequence its
+   * client described then (a saved client sequence, or its Follow-up 1/2 templates), otherwise
+   * the standard one.
+   */
+  private backfillCampaignSequences(): void {
+    const rows = this.db.prepare(`SELECT ca.id, cl.settings FROM campaigns ca LEFT JOIN clients cl ON cl.id = ca.client_id
+      WHERE ca.sequence IS NULL`).all() as Row[];
+    for (const row of rows) {
+      const settings = row.settings ? JSON.parse(text(row, "settings")) as unknown : undefined;
+      const steps = sequenceFromClientSettings(settings) ?? defaultSequence();
+      this.db.prepare("UPDATE campaigns SET sequence = ? WHERE id = ?")
+        .run(JSON.stringify({ firstEmailGuidance: "", steps }), integer(row, "id"));
+    }
   }
 
   /**
@@ -137,8 +185,23 @@ export class OutboundStore {
     const stored = JSON.parse(text(row, "settings")) as Record<string, Record<string, unknown>>;
     const defaults = defaultSetup("convokit");
     let changed = false;
+    // Follow-up templates moved back to the client: take them from a sequence an earlier
+    // version saved on the client, so edits made there are kept.
+    const saved = Array.isArray((stored as { sequence?: unknown }).sequence)
+      ? ((stored as unknown as { sequence: SequenceStep[] }).sequence).filter(({ kind }) => kind === "email") : [];
+    const followUps = stored["follow-up-generation"];
+    if (followUps && !("followUp1" in followUps) && saved[0]) {
+      Object.assign(followUps, { delayDays: saved[0].delayDays, followUp1Name: saved[0].name, followUp1Length: saved[0].length,
+        followUp1: saved[0].instructions, followUp2Name: saved[1]?.name ?? "", followUp2Length: saved[1]?.length ?? "",
+        followUp2: saved[1]?.instructions ?? "" });
+      changed = true;
+    }
+    // Any section or input added since this client was saved gets today's ConvoKit value.
     for (const [sectionId, values] of Object.entries(defaults)) {
-      if (!stored[sectionId]) { stored[sectionId] = values; changed = true; }
+      if (!stored[sectionId]) { stored[sectionId] = values; changed = true; continue; }
+      for (const [key, value] of Object.entries(values)) {
+        if (!(key in stored[sectionId]!)) { stored[sectionId]![key] = value; changed = true; }
+      }
     }
     // The client documents replace the repository docs an earlier version listed here.
     const docs = stored.profile?.referenceDocs;
@@ -183,11 +246,146 @@ export class OutboundStore {
   }
 
   /** Replaces one setup section's inputs for a client. */
+  /**
+   * Replaces one setup section's inputs. An input whose value the user changed becomes theirs:
+   * its AI-filled mark or pending suggestion is cleared. Unchanged AI-filled inputs keep their mark.
+   */
   updateClientSection(id: number, sectionId: SectionId, values: Record<string, FieldValue>): Client {
     const client = this.requireClient(id);
     const setup = resolveSetup({ ...client.setup, [sectionId]: values });
-    this.db.prepare("UPDATE clients SET settings = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(setup), now(), id);
+    const fields = { ...client.context.fields };
+    for (const key of Object.keys(setup[sectionId])) {
+      if (JSON.stringify(setup[sectionId][key]) !== JSON.stringify(client.setup[sectionId][key])) delete fields[`${sectionId}.${key}`];
+    }
+    this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(setup), JSON.stringify({ fields }), now(), id);
     return this.getClient(id)!;
+  }
+
+  /**
+   * Saves what the AI context center found for a client. An input that is blank or still
+   * AI-filled takes the new value and is marked AI-filled until the user confirms or edits it;
+   * an input the user set keeps its value and gets the new one as a suggestion beside it.
+   * Blank standard inputs (the same for every client) get ConvoKit's value. Factual inputs need
+   * a source URL, and inputs only the user can know (the sender name) are refused.
+   */
+  applyClientContext(
+    clientId: number, entries: { section: string; key: string; value: unknown; sources?: string[] }[], runId: number | null = null,
+    notFound: { section: string; key: string; reason: string }[] = [],
+  ): { filled: string[]; suggested: string[]; unchanged: string[]; notFound: string[] } {
+    return this.db.transaction(() => {
+      const client = this.requireClient(clientId);
+      if (!Array.isArray(entries) || entries.length === 0) throw new WorkflowError("Provide at least one input to fill");
+      if (!Array.isArray(notFound)) throw new WorkflowError("notFound must be a list");
+      // Every company-profile point must be filled or reported as not found, so none is skipped silently.
+      const covered = new Set([...entries, ...notFound].map(({ section, key }) => `${section}.${key}`));
+      const uncovered = PROFILE_RESEARCH_FIELDS.filter((id) => !covered.has(id));
+      if (uncovered.length) {
+        throw new WorkflowError(`Cover every company-profile point: fill it, or list it in notFound with a reason. Missing: ${uncovered.join(", ")}`);
+      }
+      const setup = structuredClone(client.setup);
+      const fields = { ...client.context.fields };
+      const result = { filled: [] as string[], suggested: [] as string[], unchanged: [] as string[], notFound: [] as string[] };
+      const stamp = now();
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        const id = `${entry.section}.${entry.key}`;
+        if (seen.has(id)) throw new WorkflowError(`${id} appears more than once`);
+        seen.add(id);
+        const section = getSection(entry.section);
+        if (!section || !section.fields.some(({ key }) => key === entry.key)) throw new WorkflowError(`Unknown input ${id}`);
+        if (MANUAL_ONLY_FIELDS.has(id)) throw new WorkflowError(`${id} is set only by the user`);
+        const sources = (Array.isArray(entry.sources) ? entry.sources : []).map(String).map((url) => url.trim()).filter(Boolean);
+        if (sources.some((url) => !/^https?:\/\/\S+$/.test(url) || url.length > 1000)) throw new WorkflowError(`${id}: sources must be http(s) URLs`);
+        if (SOURCED_FIELDS.has(id) && sources.length === 0) throw new WorkflowError(`${id} is factual and needs at least one source URL`);
+        let value: FieldValue;
+        try { value = coerceFieldValue(section.id, entry.key, entry.value); }
+        catch (error) { throw new WorkflowError(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
+        const current = setup[section.id][entry.key];
+        const context: FieldContext = { state: "AI", sources: sources.slice(0, 20), runId, at: stamp };
+        if (JSON.stringify(current) === JSON.stringify(value)) { result.unchanged.push(id); continue; }
+        if (fields[id]?.state === "AI" || (!fields[id] && isBlankValue(current))) {
+          setup[section.id][entry.key] = value;
+          fields[id] = context;
+          result.filled.push(id);
+        } else {
+          fields[id] = { ...context, state: "SUGGESTED", value };
+          result.suggested.push(id);
+        }
+      }
+      const missingNotes: string[] = [];
+      for (const item of notFound) {
+        const id = `${item.section}.${item.key}`;
+        const field = getSection(item.section)?.fields.find(({ key }) => key === item.key);
+        if (!field) throw new WorkflowError(`Unknown input ${id}`);
+        if (seen.has(id)) throw new WorkflowError(`${id} is both filled and reported as not found`);
+        const reason = String(item.reason ?? "").trim();
+        if (!reason || reason.length > 500) throw new WorkflowError(`${id}: give a reason (up to 500 characters) it was not found`);
+        missingNotes.push(`${field.label}: ${reason}`);
+        result.notFound.push(id);
+        const sectionId = item.section as SectionId;
+        // Keep the user's own value and any AI-filled value; only a blank input records "not found".
+        if (!fields[id] && isBlankValue(setup[sectionId][item.key])) fields[id] = { state: "NOT_FOUND", reason, sources: [], runId, at: stamp };
+      }
+      const limitationsId = "profile.researchLimitations";
+      if (missingNotes.length && (fields[limitationsId]?.state === "AI" || (!fields[limitationsId] && isBlankValue(setup.profile.researchLimitations)))) {
+        const written = String(setup.profile.researchLimitations ?? "").trim();
+        setup.profile.researchLimitations = [written, `Not found: ${missingNotes.join("; ")}.`].filter(Boolean).join("\n");
+        fields[limitationsId] = { state: "AI", sources: [], runId, at: stamp };
+        if (!result.filled.includes(limitationsId)) result.filled.push(limitationsId);
+      }
+      const convokit = defaultSetup("convokit");
+      for (const { id, section, field } of allFields()) {
+        if (STANDARD_FIELDS.has(id) && !fields[id] && isBlankValue(setup[section.id][field.key])) {
+          setup[section.id][field.key] = convokit[section.id][field.key]!;
+          fields[id] = { state: "AI", sources: [], runId, at: stamp };
+          result.filled.push(id);
+        }
+      }
+      this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(setup), JSON.stringify({ fields }), stamp, clientId);
+      return result;
+    })();
+  }
+
+  /** Marks AI-filled inputs as the user's own: given ids ("<section>.<key>"), or every one in a section. */
+  confirmClientFields(clientId: number, target: { ids?: string[]; section?: string }): number {
+    const client = this.requireClient(clientId);
+    const fields = { ...client.context.fields };
+    const ids = Object.keys(fields).filter((id) => fields[id]!.state === "AI"
+      && (target.ids?.includes(id) || (target.section !== undefined && id.startsWith(`${target.section}.`))));
+    for (const id of ids) delete fields[id];
+    this.db.prepare("UPDATE clients SET context = ? WHERE id = ?").run(JSON.stringify({ fields }), clientId);
+    return ids.length;
+  }
+
+  /** Uses a pending AI suggestion as the input's value (then it is the user's choice) or dismisses it. */
+  resolveClientSuggestion(clientId: number, id: string, decision: "use" | "dismiss"): Client {
+    const client = this.requireClient(clientId);
+    const suggestion = client.context.fields[id];
+    if (suggestion?.state !== "SUGGESTED") throw new WorkflowError("No pending suggestion for this input");
+    const fields = { ...client.context.fields };
+    delete fields[id];
+    const setup = structuredClone(client.setup);
+    if (decision === "use") {
+      const [sectionId, key] = id.split(".") as [SectionId, string];
+      setup[sectionId][key] = suggestion.value!;
+    }
+    this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(setup), JSON.stringify({ fields }), now(), clientId);
+    return this.getClient(clientId)!;
+  }
+
+  /**
+   * Drafting may only rely on capabilities the client owner confirmed, so it waits while the
+   * capabilities input is still AI-filled. Returns the reason, or undefined when drafting may run.
+   */
+  draftingBlockedReason(campaignId: number): string | undefined {
+    const campaign = this.getCampaign(campaignId);
+    const client = campaign?.clientId == null ? undefined : this.getClient(campaign.clientId);
+    return client?.context.fields["profile.capabilities"]?.state === "AI"
+      ? `${client.name}'s confirmed capabilities were filled from its website by AI. Review and confirm them on the Clients page before drafting emails.`
+      : undefined;
   }
 
   private requireClient(id: number): Client {
@@ -1006,7 +1204,7 @@ export class OutboundStore {
         }
       }
       const step = this.nextFollowUpStep(parent.id);
-      if (!step) throw new WorkflowError("A follow-up already exists for this email");
+      if (!step) throw new WorkflowError("This email's next sequence step is not an email waiting for a draft");
       const body = input.body.trim();
       if (!body || Buffer.byteLength(body) > 100_000) {
         throw new WorkflowError("Email body must be nonempty and no larger than 100 KB");
@@ -1026,27 +1224,127 @@ export class OutboundStore {
     return row ? outreachFromRow(row) : undefined;
   }
 
-  /**
-   * The follow-up a first touch can receive next: 1 when it has none, 2 once
-   * Follow-up 1 was sent, and undefined while a follow-up is pending or both exist.
-   */
-  nextFollowUpStep(outreachId: number): FollowUpStep | undefined {
-    const first = this.getFollowUp(outreachId, 1);
-    if (!first) return 1;
-    if (first.status !== "SENT" || this.getFollowUp(outreachId, 2)) return undefined;
-    return 2;
+  /** The steps after the first email for this first touch: its campaign's sequence. */
+  sequenceFor(firstTouch: Outreach): SequenceStep[] {
+    const contact = this.requireContact(firstTouch.contactId);
+    return this.requireCampaign(this.requireCompany(contact.companyId).campaignId).sequence.steps;
   }
 
   /**
-   * When a follow-up may be sent: Follow-up 1 a week after the first touch,
-   * Follow-up 2 a week after Follow-up 1. Undefined until that email is sent.
+   * Sequence positions this campaign's prospects already reached, by what they hold. Steps are
+   * stored by position, so a position with emails must stay an email step and one with completed
+   * tasks must stay a task; otherwise in-flight records would land under a different step.
    */
+  reachedSequenceSteps(campaignId: number): { email: Set<number>; task: Set<number> } {
+    const used = (sql: string) => new Set((this.db.prepare(sql).all(campaignId) as Row[]).map((row) => integer(row, "step")));
+    return {
+      email: used(`SELECT DISTINCT f.follow_up_step AS step FROM outreach f
+        JOIN contacts c ON c.id = f.contact_id JOIN companies co ON co.id = c.company_id
+        WHERE co.campaign_id = ? AND f.follow_up_of IS NOT NULL AND f.status != 'REJECTED'`),
+      task: used(`SELECT DISTINCT t.step AS step FROM sequence_task_completions t
+        JOIN outreach o ON o.id = t.outreach_id JOIN contacts c ON c.id = o.contact_id
+        JOIN companies co ON co.id = c.company_id WHERE co.campaign_id = ?`),
+    };
+  }
+
+  /** The email steps this campaign's client's follow-up rules describe for a new sequence. */
+  clientDefaultSequence(campaignId: number): SequenceStep[] {
+    const campaign = this.requireCampaign(campaignId);
+    const client = campaign.clientId === null ? undefined : this.getClient(campaign.clientId);
+    return client ? defaultSequenceFromSetup(client.setup) : defaultSequence();
+  }
+
+  /** Replaces a campaign's sequence; a step its prospects already reached keeps its type. */
+  updateCampaignSequence(campaignId: number, sequence: CampaignSequence): Campaign {
+    this.requireCampaign(campaignId);
+    const reached = this.reachedSequenceSteps(campaignId);
+    sequence.steps.forEach((step, index) => {
+      const position = index + 1;
+      if (reached.email.has(position) && step.kind !== "email") {
+        throw new WorkflowError(`Step ${position + 1} already has drafted or sent emails for some prospects, so it must stay an email step. Add new steps after the existing ones instead.`);
+      }
+      if (reached.task.has(position) && step.kind === "email") {
+        throw new WorkflowError(`Step ${position + 1} was already done as a task for some prospects, so it must stay a task step. Add new steps after the existing ones instead.`);
+      }
+    });
+    this.db.prepare("UPDATE campaigns SET sequence = ? WHERE id = ?").run(JSON.stringify(sequence), campaignId);
+    return this.getCampaign(campaignId)!;
+  }
+
+  /**
+   * Where a sent first touch is in its sequence. Each step is due its wait after the previous
+   * step was sent (email) or done/skipped (task). Steps already recorded are kept even when the
+   * campaign's sequence was later shortened.
+   */
+  sequenceState(outreachId: number): SequenceState {
+    const first = this.requireOutreach(outreachId);
+    if (first.followUpOf !== null) throw new WorkflowError("Sequences belong to a first-touch email");
+    const defs = this.sequenceFor(first);
+    const completions = new Map(this.listSequenceTaskCompletions(outreachId).map((item) => [item.step, item]));
+    const recorded = this.listFollowUps(outreachId).reduce((max, item) => Math.max(max, item.followUpStep ?? 0), 0);
+    const count = Math.max(defs.length, recorded, ...completions.keys());
+    const steps: SequenceStepState[] = [];
+    let previousDoneAt = first.sentAt ?? undefined;
+    let current: SequenceStepState | undefined;
+    for (let step = 1; step <= count; step += 1) {
+      const def = defs[step - 1] ?? { kind: "email", delayDays: DEFAULT_STEP_DELAY_DAYS, name: `Step ${step + 1}`, instructions: "", length: "" };
+      const email = this.getFollowUp(outreachId, step);
+      const completion = completions.get(step);
+      const state: SequenceStepState = { step, def, email, completion, status: "UPCOMING" };
+      if (email?.status === "SENT" && email.sentAt) {
+        state.status = "SENT";
+        previousDoneAt = email.sentAt;
+      } else if (completion) {
+        state.status = completion.status;
+        previousDoneAt = completion.completedAt;
+      } else if (!current && previousDoneAt) {
+        state.status = "CURRENT";
+        state.dueAt = addDays(previousDoneAt, def.delayDays);
+        current = state;
+      }
+      steps.push(state);
+    }
+    return { steps, current, done: !current && steps.every(({ status }) => status !== "UPCOMING"),
+      stopped: first.status !== "SENT" };
+  }
+
+  /**
+   * The email step a first touch can receive a draft for next, or undefined when the current
+   * step is a manual task, already has a draft, or the sequence is finished or stopped.
+   */
+  nextFollowUpStep(outreachId: number): FollowUpStep | undefined {
+    const state = this.sequenceState(outreachId);
+    const current = state.current;
+    return !state.stopped && current && current.def.kind === "email" && !current.email ? current.step : undefined;
+  }
+
+  /** When a follow-up email may be sent; undefined until the previous step is sent or completed. */
   followUpSendableAt(followUp: Outreach): Date | undefined {
-    if (followUp.followUpOf === null) return undefined;
-    const previous = followUp.followUpStep === 2
-      ? this.getFollowUp(followUp.followUpOf, 1)
-      : this.getOutreach(followUp.followUpOf);
-    return previous?.status === "SENT" && previous.sentAt ? followUpDueAt(previous.sentAt) : undefined;
+    if (followUp.followUpOf === null || followUp.followUpStep === null) return undefined;
+    const state = this.sequenceState(followUp.followUpOf).steps[followUp.followUpStep - 1];
+    return state?.status === "CURRENT" ? state.dueAt : undefined;
+  }
+
+  listSequenceTaskCompletions(outreachId: number): SequenceTaskCompletion[] {
+    return (this.db.prepare("SELECT * FROM sequence_task_completions WHERE outreach_id = ? ORDER BY step")
+      .all(outreachId) as Row[]).map((row) => ({ step: integer(row, "step"), status: text(row, "status") as "DONE" | "SKIPPED",
+      note: nullableText(row, "note"), completedAt: text(row, "completed_at") }));
+  }
+
+  /** Records that the human did (or skipped) the current manual task step of a sequence. */
+  completeSequenceTask(outreachId: number, step: number, status: "DONE" | "SKIPPED", note?: string): SequenceTaskCompletion {
+    return this.db.transaction(() => {
+      const state = this.sequenceState(outreachId);
+      if (state.stopped) throw new WorkflowError("The prospect replied or the first email bounced; the sequence has stopped");
+      const current = state.current;
+      if (!current || current.step !== step) throw new WorkflowError("Only the current step of the sequence can be completed");
+      if (current.def.kind === "email" || current.email) throw new WorkflowError("Email steps are completed by sending them");
+      const cleanNote = note?.trim() || null;
+      if (cleanNote && cleanNote.length > 1000) throw new WorkflowError("Keep the note under 1000 characters");
+      this.db.prepare("INSERT INTO sequence_task_completions (outreach_id, step, status, note, completed_at) VALUES (?, ?, ?, ?, ?)")
+        .run(outreachId, step, status, cleanNote, now());
+      return this.listSequenceTaskCompletions(outreachId).find((item) => item.step === step)!;
+    })();
   }
 
   listFollowUps(outreachId: number): Outreach[] {
@@ -1192,7 +1490,7 @@ export class OutboundStore {
       if (parent.status === "BOUNCED") throw new WorkflowError("The first email bounced; this follow-up will not be sent");
       if (parent.status !== "SENT" || !parent.sentAt) throw new WorkflowError("The first-touch email has not been sent");
       const due = this.followUpSendableAt(draft);
-      if (!due) throw new WorkflowError("Follow-up 1 must be sent before Follow-up 2");
+      if (!due) throw new WorkflowError("The previous step of the sequence must be sent or completed first");
       if (Date.now() < due.getTime()) {
         throw new WorkflowError(`This follow-up is not due until ${formatDueAt(due)}`);
       }
@@ -1309,11 +1607,16 @@ export class OutboundStore {
   }
 
   createWorkflowRun(input: {
-    campaignId: number;
+    campaignId?: number;
+    clientId?: number;
     kind: WorkflowRunKind;
     details?: string;
   }): WorkflowRun {
-    this.requireCampaign(input.campaignId);
+    if ((input.campaignId === undefined) === (input.clientId === undefined)) {
+      throw new WorkflowError("A workflow run belongs to exactly one campaign or client");
+    }
+    if (input.campaignId !== undefined) this.requireCampaign(input.campaignId);
+    else this.requireClient(input.clientId!);
     const active = this.db.prepare(`
       SELECT id FROM workflow_runs WHERE status IN ('PENDING', 'RUNNING') LIMIT 1
     `).get() as { id: number } | undefined;
@@ -1321,15 +1624,21 @@ export class OutboundStore {
 
     const result = this.db.prepare(`
       INSERT INTO workflow_runs (
-        campaign_id, kind, status, details, output, error, requested_at, started_at, finished_at
-      ) VALUES (?, ?, 'PENDING', ?, '', NULL, ?, NULL, NULL)
-    `).run(input.campaignId, input.kind, input.details ?? null, now());
+        campaign_id, client_id, kind, status, details, output, error, requested_at, started_at, finished_at
+      ) VALUES (?, ?, ?, 'PENDING', ?, '', NULL, ?, NULL, NULL)
+    `).run(input.campaignId ?? null, input.clientId ?? null, input.kind, input.details ?? null, now());
     return this.getWorkflowRun(Number(result.lastInsertRowid))!;
   }
 
   getWorkflowRun(id: number): WorkflowRun | undefined {
     const row = this.db.prepare("SELECT * FROM workflow_runs WHERE id = ?").get(id) as Row | undefined;
     return row ? workflowRunFromRow(row) : undefined;
+  }
+
+  /** Client-level runs (the AI context center), newest first. */
+  listClientWorkflowRuns(clientId: number): WorkflowRun[] {
+    return (this.db.prepare("SELECT * FROM workflow_runs WHERE client_id = ? ORDER BY id DESC").all(clientId) as Row[])
+      .map(workflowRunFromRow);
   }
 
   listWorkflowRuns(campaignId?: number): WorkflowRun[] {
@@ -1504,11 +1813,16 @@ const nullableInteger = (row: Row, key: string): number | null => row[key] as nu
 function campaignFromRow(row: Row): Campaign {
   return { id: integer(row, "id"), name: text(row, "name"), segment: text(row, "segment"),
     createdAt: text(row, "created_at"), status: text(row, "status") as Campaign["status"],
-    clientId: nullableInteger(row, "client_id") };
+    clientId: nullableInteger(row, "client_id"), sequence: parseCampaignSequence(nullableText(row, "sequence")) };
 }
 function clientFromRow(row: Row): Client {
+  let context: ClientContext = { fields: {} };
+  try {
+    const raw = row.context ? JSON.parse(text(row, "context")) as Partial<ClientContext> : undefined;
+    if (raw?.fields && typeof raw.fields === "object") context = { fields: raw.fields };
+  } catch { /* unreadable context: treat every input as the user's */ }
   return { id: integer(row, "id"), name: text(row, "name"), setup: resolveSetup(JSON.parse(text(row, "settings"))),
-    createdAt: text(row, "created_at"), updatedAt: text(row, "updated_at") };
+    context, createdAt: text(row, "created_at"), updatedAt: text(row, "updated_at") };
 }
 function companyFromRow(row: Row): Company {
   return { id: integer(row, "id"), campaignId: integer(row, "campaign_id"), name: text(row, "name"),
@@ -1586,7 +1900,7 @@ function emailDeliveryFromRow(row: Row): EmailDelivery {
 }
 function workflowRunFromRow(row: Row): WorkflowRun {
   return {
-    id: integer(row, "id"), campaignId: integer(row, "campaign_id"),
+    id: integer(row, "id"), campaignId: nullableInteger(row, "campaign_id"), clientId: nullableInteger(row, "client_id"),
     kind: text(row, "kind") as WorkflowRun["kind"],
     status: text(row, "status") as WorkflowRun["status"],
     details: nullableText(row, "details"), output: text(row, "output"),

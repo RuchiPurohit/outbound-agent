@@ -14,6 +14,19 @@ using its existing capabilities.
 
 Local scripts provide deterministic operations and persistence.
 
+## Clients and precedence
+
+Each campaign sells one client's product. A dashboard run names that client's
+generated files under `data/runs/<run>/`: the stage prompt plus the client's
+PRODUCT.md, ICP.md, and EMAIL_RULES.md. For that run they replace
+`docs/PRODUCT.md`, `docs/ICP.md`, `docs/EMAIL_RULES.md`, and the matching
+`prompts/*.md` file, and they take precedence over the ConvoKit-specific parts
+of this file: the product name, the messaging-fit gate, target roles, and the
+email structure and signature. Everything else here (approval gates, research
+honesty, email discovery, sending, and safety rules) applies to every client.
+The `docs/` and `prompts/` files describe the ConvoKit client and are used only
+for runs without client files.
+
 ## Workflow
 
 The workflow is:
@@ -242,11 +255,33 @@ The dashboard's Clients page stores per-client inputs for each funnel stage
 and for the client's documents (PRODUCT.md, ICP.md, EMAIL_RULES.md) in
 `src/prompts/clientSetup.ts`, and builds stage prompts and documents from them.
 Each shared input (capabilities, segments, templates) feeds every document and
-prompt that needs it. The generated prompts and documents are not yet used by
-workflows: runs still read the files in `prompts/` and `docs/`, which must not be
-removed until the generated versions replace them.
+prompt that needs it. Every dashboard run for a campaign with a client writes
+that client's stage prompt and documents to `data/runs/<run>/` and reads them
+instead of `prompts/` and `docs/` (see "Clients and precedence"). Email discovery
+also keeps `prompts/email-discovery.md` for its shared procedure. The `prompts/`
+and `docs/` files remain for runs without a client; do not remove them yet.
 Fixed rules the code enforces (approval gates, contact and follow-up limits,
 score factors, email patterns) stay in the builders, not in client inputs.
+
+The client's Company profile (COMPANY_PROFILE.md: offering, customer profile,
+benefits, competition, social proof, CTA, sources) is context for research and
+drafting. Emails may claim only its confirmed capabilities, never other profile
+details unless they are listed there.
+
+The AI context center (a CLIENT_CONTEXT run, started only from the Clients
+page) reads a client's website and saves inputs only through
+`applyClientContext`. It must cover every company-profile point: fill it, or
+report it as not found with a specific reason (recorded and added to Research
+limitations); the save is refused otherwise. Factual inputs (overview, products,
+how it works, pricing, competitors, social proof, CTA, capabilities,
+not-yet-available, official sources, demo) need source URLs and only
+first-party claims (competitors may cite reputable third-party listings);
+never infer certifications, customers, pricing, or results.
+Values land as AI-filled until the user edits or confirms them, and inputs the
+user set are never overwritten (a different finding becomes a suggestion). The
+sender name is never filled by AI. Email drafting and rewriting are blocked
+while a client's capabilities are still AI-filled. A context run never changes
+campaigns, contacts, outreach, or approval states.
 
 ## Saved workflows
 
@@ -279,12 +314,18 @@ for the contact IDs explicitly checked in the dashboard generation request.
 Follow-up generation is a separate dashboard workflow:
 `prompts/follow-up-generation.md`. Generate follow-up drafts only for the sent
 first-touch outreach IDs explicitly checked in the Sent & follow-ups tab.
-Each first touch gets at most two follow-ups, drafted one at a time: Follow-up 1
-(the live demo link) and, once Follow-up 1 was sent, Follow-up 2 (closing the
-loop). Follow-ups stay DRAFT until human review, keep the first touch's subject
-and cited signal, and may be sent only 7 days after the previous email in the
-thread, after explicit send confirmation, and only if the prospect has not been
-marked as replied and the first touch has not been marked as bounced.
+Each first touch follows its campaign's sequence (the campaign's Sequence
+tab): optional first-email guidance, then up to 8 steps after the first email,
+each with a wait in days after the previous step. Email steps are drafted one
+at a time, only for the current step; a new campaign's steps come from its
+client's default follow-ups (client Follow-up generation rules), which for
+ConvoKit are Follow-up 1 (the live demo link) and Follow-up 2 (closing the loop),
+7 days apart. Task steps (LinkedIn, call, other) are done by the human and
+marked done or skipped in the dashboard; never draft or perform them.
+Follow-ups stay DRAFT until human review, keep the first touch's subject and
+cited signal, and may be sent only once their step is due, after explicit send
+confirmation, and only if the prospect has not been marked as replied and the
+first touch has not been marked as bounced.
 
 Gmail sending is a deterministic dashboard operation, never a research task.
 Only an explicit human send confirmation may dispatch READY_TO_SEND outreach.

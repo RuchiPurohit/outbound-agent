@@ -519,4 +519,85 @@ export const migrations: readonly string[] = [
     ) STRICT;
     ALTER TABLE campaigns ADD COLUMN client_id INTEGER REFERENCES clients(id);
   `,
+  `
+    CREATE TABLE outreach_v23 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+      subject TEXT NOT NULL CHECK (length(trim(subject)) > 0),
+      body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+      status TEXT NOT NULL DEFAULT 'DRAFT'
+        CHECK (status IN ('DRAFT', 'APPROVED', 'READY_TO_SEND', 'SENT', 'REPLIED', 'BOUNCED', 'REJECTED')),
+      sent_at TEXT,
+      gmail_thread_id TEXT,
+      research_id INTEGER REFERENCES research(id),
+      reviewed_at TEXT,
+      approved_recipient TEXT,
+      approved_subject TEXT,
+      approved_body TEXT,
+      follow_up_of INTEGER REFERENCES outreach(id),
+      follow_up_step INTEGER CHECK (follow_up_step IS NULL OR follow_up_step BETWEEN 1 AND 20),
+      bounced_at TEXT,
+      bounce_detail TEXT,
+      CHECK (status NOT IN ('SENT', 'REPLIED', 'BOUNCED') OR sent_at IS NOT NULL),
+      CHECK ((status = 'BOUNCED') = (bounced_at IS NOT NULL))
+    ) STRICT;
+    INSERT INTO outreach_v23 SELECT id, contact_id, subject, body, status, sent_at, gmail_thread_id, research_id,
+      reviewed_at, approved_recipient, approved_subject, approved_body, follow_up_of, follow_up_step,
+      bounced_at, bounce_detail FROM outreach;
+    DROP TABLE outreach;
+    ALTER TABLE outreach_v23 RENAME TO outreach;
+    CREATE INDEX outreach_contact_status_idx ON outreach(contact_id, status);
+    CREATE INDEX outreach_follow_up_idx ON outreach(follow_up_of);
+    CREATE TRIGGER outreach_status_transition
+    BEFORE UPDATE OF status ON outreach
+    WHEN NOT (
+      OLD.status = NEW.status
+      OR (OLD.status = 'DRAFT' AND NEW.status IN ('APPROVED', 'REJECTED'))
+      OR (OLD.status = 'APPROVED' AND NEW.status IN ('READY_TO_SEND', 'DRAFT'))
+      OR (OLD.status = 'READY_TO_SEND' AND NEW.status IN ('SENT', 'DRAFT'))
+      OR (OLD.status = 'SENT' AND NEW.status IN ('REPLIED', 'BOUNCED'))
+    )
+    BEGIN SELECT RAISE(ABORT, 'invalid outreach status transition'); END;
+    CREATE TABLE sequence_task_completions (
+      outreach_id INTEGER NOT NULL REFERENCES outreach(id) ON DELETE CASCADE,
+      step INTEGER NOT NULL CHECK (step BETWEEN 1 AND 20),
+      status TEXT NOT NULL CHECK (status IN ('DONE', 'SKIPPED')),
+      note TEXT,
+      completed_at TEXT NOT NULL,
+      PRIMARY KEY (outreach_id, step)
+    ) STRICT;
+  `,
+  `
+    ALTER TABLE campaigns ADD COLUMN sequence TEXT;
+  `,
+  `
+    ALTER TABLE clients ADD COLUMN context TEXT;
+    ALTER TABLE workflow_runs RENAME TO workflow_runs_v25;
+    CREATE TABLE workflow_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id INTEGER REFERENCES campaigns(id) ON DELETE CASCADE,
+      client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('COMPANY_DISCOVERY', 'CONTACT_DISCOVERY',
+        'EMAIL_DISCOVERY', 'PROSPECT_RESEARCH', 'EMAIL_GENERATION', 'DRAFT_REWRITE',
+        'FOLLOW_UP_GENERATION', 'CLIENT_CONTEXT')),
+      status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+      details TEXT,
+      output TEXT NOT NULL DEFAULT '',
+      error TEXT,
+      requested_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT,
+      CHECK (status != 'RUNNING' OR started_at IS NOT NULL),
+      CHECK (status NOT IN ('COMPLETED', 'FAILED') OR finished_at IS NOT NULL),
+      CHECK ((campaign_id IS NULL) != (client_id IS NULL)),
+      CHECK ((kind = 'CLIENT_CONTEXT') = (client_id IS NOT NULL))
+    ) STRICT;
+    INSERT INTO workflow_runs (id, campaign_id, client_id, kind, status, details, output, error, requested_at, started_at, finished_at)
+      SELECT id, campaign_id, NULL, kind, status, details, output, error, requested_at, started_at, finished_at FROM workflow_runs_v25;
+    DROP TABLE workflow_runs_v25;
+    CREATE INDEX workflow_runs_campaign_requested_idx ON workflow_runs(campaign_id, requested_at DESC);
+    CREATE INDEX workflow_runs_client_requested_idx ON workflow_runs(client_id, requested_at DESC);
+    CREATE INDEX workflow_runs_status_idx ON workflow_runs(status);
+  `,
 ];
