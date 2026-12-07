@@ -31,7 +31,7 @@ export const REPOSITORY_DOCUMENTS: Record<DocumentId, string> = {
   "doc-product": "docs/PRODUCT.md", "doc-icp": "docs/ICP.md", "doc-email-rules": "docs/EMAIL_RULES.md",
 };
 
-const STAGE_FOR_KIND: Record<WorkflowRunKind, StageId> = {
+const STAGE_FOR_KIND: Record<Exclude<WorkflowRunKind, "CLIENT_CONTEXT">, StageId> = {
   COMPANY_DISCOVERY: "company-discovery",
   CONTACT_DISCOVERY: "contact-discovery",
   EMAIL_DISCOVERY: "email-discovery",
@@ -47,7 +47,7 @@ const STAGE_FOR_KIND: Record<WorkflowRunKind, StageId> = {
  */
 export function writeClientRunFiles(
   store: OutboundStore,
-  request: { campaignId: number; kind: WorkflowRunKind; followUpRewrite?: boolean },
+  request: { campaignId: number; kind: Exclude<WorkflowRunKind, "CLIENT_CONTEXT">; followUpRewrite?: boolean },
   runKey: string,
   root = "data/runs",
 ): ClientRunFiles | undefined {

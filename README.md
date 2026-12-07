@@ -144,6 +144,25 @@ the folder also records exactly what the run was given. Email discovery keeps
 `prompts/email-discovery.md` for its procedure, which is the same for every
 client.
 
+**AI context center.** On a client, **Generate context from website** starts a
+Codex run that reads the product website (plus any extra pages you list) and
+fills every input it can support: profile, documents, and stages, with source
+URLs for every fact. The **Company profile** follows a fixed format (company
+domain and name; offering: overview, top products or services, how it works,
+pricing; customer profile: ICP, buyer vs user roles, locations and industries,
+anti-personas; pain points and value proposition; advantage over competitors and
+primary competitors; social proof; CTA; research limitations and sources) and is
+generated as `COMPANY_PROFILE.md` for every research and drafting stage. The run
+must cover every one of those points: each is filled or reported as **not
+found** with a reason, which shows on the page and in Research limitations. Filled inputs show **AI-filled** with their sources; edit
+them or click **Confirm** (or **Confirm all** per section). Inputs you set
+yourself are never overwritten: a different finding appears beside them as a
+suggestion you can use or dismiss. Standard inputs that are the same for every
+client get today's defaults, and the sender name is always yours. Email
+drafting stays paused for that client until you confirm its capabilities, so no
+email claims something the product owner has not confirmed. Running it again
+refreshes only inputs that are still AI-filled.
+
 The campaigns page is at `/campaigns`. From there
 you can create a campaign for a client, launch company/contact/email discovery, inspect
 Codex run output, and approve or reject companies and contacts. Research runs

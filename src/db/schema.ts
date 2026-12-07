@@ -570,4 +570,34 @@ export const migrations: readonly string[] = [
   `
     ALTER TABLE campaigns ADD COLUMN sequence TEXT;
   `,
+  `
+    ALTER TABLE clients ADD COLUMN context TEXT;
+    ALTER TABLE workflow_runs RENAME TO workflow_runs_v25;
+    CREATE TABLE workflow_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id INTEGER REFERENCES campaigns(id) ON DELETE CASCADE,
+      client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('COMPANY_DISCOVERY', 'CONTACT_DISCOVERY',
+        'EMAIL_DISCOVERY', 'PROSPECT_RESEARCH', 'EMAIL_GENERATION', 'DRAFT_REWRITE',
+        'FOLLOW_UP_GENERATION', 'CLIENT_CONTEXT')),
+      status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+      details TEXT,
+      output TEXT NOT NULL DEFAULT '',
+      error TEXT,
+      requested_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT,
+      CHECK (status != 'RUNNING' OR started_at IS NOT NULL),
+      CHECK (status NOT IN ('COMPLETED', 'FAILED') OR finished_at IS NOT NULL),
+      CHECK ((campaign_id IS NULL) != (client_id IS NULL)),
+      CHECK ((kind = 'CLIENT_CONTEXT') = (client_id IS NOT NULL))
+    ) STRICT;
+    INSERT INTO workflow_runs (id, campaign_id, client_id, kind, status, details, output, error, requested_at, started_at, finished_at)
+      SELECT id, campaign_id, NULL, kind, status, details, output, error, requested_at, started_at, finished_at FROM workflow_runs_v25;
+    DROP TABLE workflow_runs_v25;
+    CREATE INDEX workflow_runs_campaign_requested_idx ON workflow_runs(campaign_id, requested_at DESC);
+    CREATE INDEX workflow_runs_client_requested_idx ON workflow_runs(client_id, requested_at DESC);
+    CREATE INDEX workflow_runs_status_idx ON workflow_runs(status);
+  `,
 ];

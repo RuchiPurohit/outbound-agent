@@ -53,12 +53,12 @@ describe("Client files for workflow runs", () => {
       const [dir] = readdirSync(f.runsRoot);
       assert.match(dir!, /^campaign-\d+-company-discovery-/);
       const path = (file: string) => join(f.runsRoot, dir!, file);
-      assert.deepEqual(readdirSync(join(f.runsRoot, dir!)).sort(), ["ICP.md", "PRODUCT.md", "company-discovery.md"]);
-      assert.match(prompt, new RegExp(`Read AGENTS\\.md, then this run's client files for ConvoKit: ${path("company-discovery.md")}, ${path("ICP.md")}, ${path("PRODUCT.md")}\\.`));
+      assert.deepEqual(readdirSync(join(f.runsRoot, dir!)).sort(), ["COMPANY_PROFILE.md", "ICP.md", "PRODUCT.md", "company-discovery.md"]);
+      assert.match(prompt, new RegExp(`Read AGENTS\\.md, then this run's client files for ConvoKit: ${path("company-discovery.md")}, ${path("COMPANY_PROFILE.md")}, ${path("ICP.md")}, ${path("PRODUCT.md")}\\.`));
       assert.match(prompt, /replace prompts\/company-discovery\.md, docs\/ICP\.md, docs\/PRODUCT\.md/);
       assert.doesNotMatch(prompt, /Read AGENTS\.md, docs\/ICP\.md/);
       const stage = readFileSync(path("company-discovery.md"), "utf8");
-      assert.match(stage, new RegExp(`Read AGENTS\\.md, ${path("ICP.md")}, ${path("PRODUCT.md")} before starting`));
+      assert.match(stage, new RegExp(`Read AGENTS\\.md, ${path("COMPANY_PROFILE.md")}, ${path("ICP.md")}, ${path("PRODUCT.md")} before starting`));
       assert.match(readFileSync(path("ICP.md"), "utf8"), /^# Conversion-oriented ICP/);
       const run = f.store.listWorkflowRuns()[0]!;
       assert.equal(JSON.parse(run.details!).clientFiles.stagePrompt, path("company-discovery.md"));
@@ -77,7 +77,7 @@ describe("Client files for workflow runs", () => {
       assert.doesNotMatch(generation, /chat engagement hypotheses/);
       assert.doesNotMatch(generation, /docs\/PRODUCT\.md or its current official/);
       const dir = readdirSync(f.runsRoot).find((name) => name.includes("email-generation"))!;
-      assert.deepEqual(readdirSync(join(f.runsRoot, dir)).sort(), ["EMAIL_RULES.md", "PRODUCT.md", "email-generation.md"]);
+      assert.deepEqual(readdirSync(join(f.runsRoot, dir)).sort(), ["COMPANY_PROFILE.md", "EMAIL_RULES.md", "PRODUCT.md", "email-generation.md"]);
       assert.match(readFileSync(join(f.runsRoot, dir, "PRODUCT.md"), "utf8"), /^# AcmeChat product profile[\s\S]*ACME_SUMMARY/);
     } finally { f.close(); }
   });

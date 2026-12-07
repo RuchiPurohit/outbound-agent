@@ -7,9 +7,12 @@ import { SmtpVerifier } from "../email/smtpVerifier.js";
 import { formatSummary, verifyGuessedEmails, type MailboxVerifier } from "../email/verifyGuesses.js";
 import { REPOSITORY_DOCUMENTS, REPOSITORY_STAGE_PROMPTS, writeClientRunFiles, type ClientRunFiles } from "./clientFiles.js";
 
+/** Workflows that run for a campaign; CLIENT_CONTEXT runs for a client (see clientContext.ts). */
+export type CampaignWorkflowKind = Exclude<WorkflowRunKind, "CLIENT_CONTEXT">;
+
 export interface WorkflowRequest {
   campaignId: number;
-  kind: WorkflowRunKind;
+  kind: CampaignWorkflowKind;
   targetCount?: number;
   outreachId?: number;
   feedback?: string;
@@ -36,7 +39,7 @@ function readFiles(request: WorkflowRequest, repositoryFiles: string): string {
   const emailDiscovery = files.stage === "email-discovery";
   // Email discovery's procedure (Treg, SMTP, pattern evidence) is the same for every client.
   const replaced = [...(emailDiscovery ? [] : [REPOSITORY_STAGE_PROMPTS[files.stage]]),
-    ...Object.keys(files.documents).map((id) => REPOSITORY_DOCUMENTS[id as keyof typeof REPOSITORY_DOCUMENTS])];
+    ...Object.keys(files.documents).map((id) => REPOSITORY_DOCUMENTS[id as keyof typeof REPOSITORY_DOCUMENTS]).filter(Boolean)];
   return [`Read AGENTS.md, then this run's client files for ${files.clientName}: ${[files.stagePrompt, ...Object.values(files.documents)].join(", ")}.`,
     ...(emailDiscovery ? ["Also read prompts/email-discovery.md for the email-discovery procedure, which applies to every client; the client's prompt adds its preferred sources."] : []),
     `The client files replace ${replaced.join(", ")}, which describe the ConvoKit client: wherever AGENTS.md or another file refers to those, use the client's version${files.productName.toLowerCase() === "convokit" ? "" : `, and treat the client's product (${files.productName}) as the product being sold instead of ConvoKit`}.`].join(" ");
@@ -225,6 +228,10 @@ function workflowPrompt(request: WorkflowRequest): string {
 export function validateRequest(store: OutboundStore, request: WorkflowRequest): void {
   const campaign = store.getCampaign(request.campaignId);
   if (!campaign) throw new WorkflowError(`Campaign ${request.campaignId} was not found`);
+  if (request.kind === "EMAIL_GENERATION" || request.kind === "FOLLOW_UP_GENERATION" || request.kind === "DRAFT_REWRITE") {
+    const blocked = store.draftingBlockedReason(request.campaignId);
+    if (blocked) throw new WorkflowError(blocked);
+  }
 
   const companies = store.listCompanies({ campaignId: request.campaignId });
   if (request.kind === "CONTACT_DISCOVERY"
@@ -299,7 +306,7 @@ export function listFollowUpCandidates(store: OutboundStore, campaignId: number)
     && eligible.has(outreach.contactId) && store.nextFollowUpStep(outreach.id) !== undefined);
 }
 
-interface RunnerDependencies {
+export interface RunnerDependencies {
   verifier?: MailboxVerifier;
   /** Where client run files are written; defaults to data/runs. */
   runsRoot?: string;
@@ -328,17 +335,42 @@ export function launchWorkflow(
     kind: request.kind,
     details: JSON.stringify(request),
   });
-  store.startWorkflowRun(run.id);
 
+  spawnCodexRun(store, run, buildPrompt(request), { ...dependencies, resolveExecutable: () => executable },
+    isEmailRecovery(request) ? ["-c", 'mcp_servers.treg.default_tools_approval_mode="approve"'] : [],
+    (code) => {
+      if (code !== 0) return;
+      // Free pipeline: email discovery → SMTP guess check → prospect research.
+      // Treg recovery is never automatic; it needs the separate dashboard button.
+      // Pattern evidence may replace guesses, so it is followed by a free SMTP re-check.
+      const followedByCheck = request.kind === "EMAIL_DISCOVERY" && !isEmailRecovery(request);
+      if (followedByCheck) {
+        startGuessCheck(db, request.campaignId, { continueToResearch: !isPatternEvidence(request), dependencies })
+          .then((message) => store.appendWorkflowOutput(run.id, `\n${message}\n`))
+          .catch((error) => store.appendWorkflowOutput(run.id,
+            `\nSMTP guess check could not run: ${error instanceof Error ? error.message : String(error)}\n`))
+          .catch(() => undefined);
+      }
+    });
+
+  return store.getWorkflowRun(run.id)!;
+}
+
+/**
+ * Starts Codex for a created run, streams its output into the run, and completes or fails the
+ * run when Codex exits. `extraArgs` go before "exec"; `afterExit` runs after the run is updated.
+ */
+export function spawnCodexRun(
+  store: OutboundStore, run: WorkflowRun, prompt: string, dependencies: RunnerDependencies,
+  extraArgs: string[] = [], afterExit: (code: number | null) => void = () => {},
+): void {
+  const executable = (dependencies.resolveExecutable ?? resolveCodexExecutable)();
+  store.startWorkflowRun(run.id);
   let child: ChildProcess;
   try {
     child = (dependencies.spawnProcess ?? spawn)(executable, [
       "--search", "-C", process.cwd(), "--sandbox", "workspace-write",
-      "--ask-for-approval", "never",
-      // Paid Treg calls need tool approval, which `never` would reject. The human click on
-      // "Recover with Treg" is that approval, so auto-approve Treg for recovery runs only.
-      ...(isEmailRecovery(request) ? ["-c", 'mcp_servers.treg.default_tools_approval_mode="approve"'] : []),
-      "exec", buildPrompt(request),
+      "--ask-for-approval", "never", ...extraArgs, "exec", prompt,
     ], { stdio: ["ignore", "pipe", "pipe"], env: Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !key.startsWith("GOOGLE_") && !key.startsWith("GMAIL_")
         && !key.startsWith("MCP_EMAIL_"))) });
@@ -346,7 +378,6 @@ export function launchWorkflow(
     store.failWorkflowRun(run.id, `Unable to start Codex: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
   }
-
   const append = (chunk: Buffer): void => {
     try {
       store.appendWorkflowOutput(run.id, chunk.toString());
@@ -361,27 +392,11 @@ export function launchWorkflow(
   });
   child.once("close", (code) => {
     try {
-      if (code === 0) {
-        store.completeWorkflowRun(run.id);
-        // Free pipeline: email discovery → SMTP guess check → prospect research.
-        // Treg recovery is never automatic; it needs the separate dashboard button.
-        // Pattern evidence may replace guesses, so it is followed by a free SMTP re-check.
-        const followedByCheck = request.kind === "EMAIL_DISCOVERY" && !isEmailRecovery(request);
-        if (followedByCheck) {
-          startGuessCheck(db, request.campaignId, { continueToResearch: !isPatternEvidence(request), dependencies })
-            .then((message) => store.appendWorkflowOutput(run.id, `\n${message}\n`))
-            .catch((error) => store.appendWorkflowOutput(run.id,
-              `\nSMTP guess check could not run: ${error instanceof Error ? error.message : String(error)}\n`))
-            .catch(() => undefined);
-        }
-      }
-      else {
-        store.failWorkflowRun(run.id, `Codex exited with status ${code ?? "unknown"}`);
-      }
+      if (code === 0) store.completeWorkflowRun(run.id);
+      else store.failWorkflowRun(run.id, `Codex exited with status ${code ?? "unknown"}`);
+      afterExit(code);
     } catch { /* another terminal event already handled this run */ }
   });
-
-  return store.getWorkflowRun(run.id)!;
 }
 
 const guessChecks = new Set<number>();

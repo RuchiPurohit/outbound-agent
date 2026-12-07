@@ -263,6 +263,26 @@ and `docs/` files remain for runs without a client; do not remove them yet.
 Fixed rules the code enforces (approval gates, contact and follow-up limits,
 score factors, email patterns) stay in the builders, not in client inputs.
 
+The client's Company profile (COMPANY_PROFILE.md: offering, customer profile,
+benefits, competition, social proof, CTA, sources) is context for research and
+drafting. Emails may claim only its confirmed capabilities, never other profile
+details unless they are listed there.
+
+The AI context center (a CLIENT_CONTEXT run, started only from the Clients
+page) reads a client's website and saves inputs only through
+`applyClientContext`. It must cover every company-profile point: fill it, or
+report it as not found with a specific reason (recorded and added to Research
+limitations); the save is refused otherwise. Factual inputs (overview, products,
+how it works, pricing, competitors, social proof, CTA, capabilities,
+not-yet-available, official sources, demo) need source URLs and only
+first-party claims (competitors may cite reputable third-party listings);
+never infer certifications, customers, pricing, or results.
+Values land as AI-filled until the user edits or confirms them, and inputs the
+user set are never overwritten (a different finding becomes a suggestion). The
+sender name is never filled by AI. Email drafting and rewriting are blocked
+while a client's capabilities are still AI-filled. A context run never changes
+campaigns, contacts, outreach, or approval states.
+
 ## Saved workflows
 
 When the user asks to "run contact discovery", read and execute

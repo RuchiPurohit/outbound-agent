@@ -2,14 +2,15 @@ import type { SqliteDatabase } from "./database.js";
 import { randomUUID } from "node:crypto";
 import { patternCandidates } from "../email/guessPatterns.js";
 import {
-  DEFAULT_STEP_DELAY_DAYS, defaultSetup, defaultSequence, defaultSequenceFromSetup, parseCampaignSequence, resolveSetup,
-  sequenceFromClientSettings,
+  allFields, coerceFieldValue, DEFAULT_STEP_DELAY_DAYS, defaultSetup, defaultSequence, defaultSequenceFromSetup, getSection,
+  isBlankValue, MANUAL_ONLY_FIELDS, parseCampaignSequence, PROFILE_RESEARCH_FIELDS, resolveSetup, sequenceFromClientSettings,
+  SOURCED_FIELDS, STANDARD_FIELDS,
   type CampaignSequence, type ClientSetup, type FieldValue, type SectionId, type SequenceStep,
 } from "../prompts/clientSetup.js";
 import type {
   Campaign, CampaignStatus, ChatFeatureStatus, ChatImplementation, Company, CompanyScoreBreakdown,
   Contact, EmailGuessConfidence, EmailGuessPattern, EmailRecoveryOutcome, EmailStatus, FollowUpStep, GuessVerification, Outreach, ResearchRecord,
-  ReviewStatus, WorkflowRun, WorkflowRunKind, ProspectResearch, EmailDelivery, Suppression, Client,
+  ReviewStatus, WorkflowRun, WorkflowRunKind, ProspectResearch, EmailDelivery, Suppression, Client, ClientContext, FieldContext,
 } from "./types.js";
 
 type Row = Record<string, unknown>;
@@ -245,11 +246,146 @@ export class OutboundStore {
   }
 
   /** Replaces one setup section's inputs for a client. */
+  /**
+   * Replaces one setup section's inputs. An input whose value the user changed becomes theirs:
+   * its AI-filled mark or pending suggestion is cleared. Unchanged AI-filled inputs keep their mark.
+   */
   updateClientSection(id: number, sectionId: SectionId, values: Record<string, FieldValue>): Client {
     const client = this.requireClient(id);
     const setup = resolveSetup({ ...client.setup, [sectionId]: values });
-    this.db.prepare("UPDATE clients SET settings = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(setup), now(), id);
+    const fields = { ...client.context.fields };
+    for (const key of Object.keys(setup[sectionId])) {
+      if (JSON.stringify(setup[sectionId][key]) !== JSON.stringify(client.setup[sectionId][key])) delete fields[`${sectionId}.${key}`];
+    }
+    this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(setup), JSON.stringify({ fields }), now(), id);
     return this.getClient(id)!;
+  }
+
+  /**
+   * Saves what the AI context center found for a client. An input that is blank or still
+   * AI-filled takes the new value and is marked AI-filled until the user confirms or edits it;
+   * an input the user set keeps its value and gets the new one as a suggestion beside it.
+   * Blank standard inputs (the same for every client) get ConvoKit's value. Factual inputs need
+   * a source URL, and inputs only the user can know (the sender name) are refused.
+   */
+  applyClientContext(
+    clientId: number, entries: { section: string; key: string; value: unknown; sources?: string[] }[], runId: number | null = null,
+    notFound: { section: string; key: string; reason: string }[] = [],
+  ): { filled: string[]; suggested: string[]; unchanged: string[]; notFound: string[] } {
+    return this.db.transaction(() => {
+      const client = this.requireClient(clientId);
+      if (!Array.isArray(entries) || entries.length === 0) throw new WorkflowError("Provide at least one input to fill");
+      if (!Array.isArray(notFound)) throw new WorkflowError("notFound must be a list");
+      // Every company-profile point must be filled or reported as not found, so none is skipped silently.
+      const covered = new Set([...entries, ...notFound].map(({ section, key }) => `${section}.${key}`));
+      const uncovered = PROFILE_RESEARCH_FIELDS.filter((id) => !covered.has(id));
+      if (uncovered.length) {
+        throw new WorkflowError(`Cover every company-profile point: fill it, or list it in notFound with a reason. Missing: ${uncovered.join(", ")}`);
+      }
+      const setup = structuredClone(client.setup);
+      const fields = { ...client.context.fields };
+      const result = { filled: [] as string[], suggested: [] as string[], unchanged: [] as string[], notFound: [] as string[] };
+      const stamp = now();
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        const id = `${entry.section}.${entry.key}`;
+        if (seen.has(id)) throw new WorkflowError(`${id} appears more than once`);
+        seen.add(id);
+        const section = getSection(entry.section);
+        if (!section || !section.fields.some(({ key }) => key === entry.key)) throw new WorkflowError(`Unknown input ${id}`);
+        if (MANUAL_ONLY_FIELDS.has(id)) throw new WorkflowError(`${id} is set only by the user`);
+        const sources = (Array.isArray(entry.sources) ? entry.sources : []).map(String).map((url) => url.trim()).filter(Boolean);
+        if (sources.some((url) => !/^https?:\/\/\S+$/.test(url) || url.length > 1000)) throw new WorkflowError(`${id}: sources must be http(s) URLs`);
+        if (SOURCED_FIELDS.has(id) && sources.length === 0) throw new WorkflowError(`${id} is factual and needs at least one source URL`);
+        let value: FieldValue;
+        try { value = coerceFieldValue(section.id, entry.key, entry.value); }
+        catch (error) { throw new WorkflowError(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
+        const current = setup[section.id][entry.key];
+        const context: FieldContext = { state: "AI", sources: sources.slice(0, 20), runId, at: stamp };
+        if (JSON.stringify(current) === JSON.stringify(value)) { result.unchanged.push(id); continue; }
+        if (fields[id]?.state === "AI" || (!fields[id] && isBlankValue(current))) {
+          setup[section.id][entry.key] = value;
+          fields[id] = context;
+          result.filled.push(id);
+        } else {
+          fields[id] = { ...context, state: "SUGGESTED", value };
+          result.suggested.push(id);
+        }
+      }
+      const missingNotes: string[] = [];
+      for (const item of notFound) {
+        const id = `${item.section}.${item.key}`;
+        const field = getSection(item.section)?.fields.find(({ key }) => key === item.key);
+        if (!field) throw new WorkflowError(`Unknown input ${id}`);
+        if (seen.has(id)) throw new WorkflowError(`${id} is both filled and reported as not found`);
+        const reason = String(item.reason ?? "").trim();
+        if (!reason || reason.length > 500) throw new WorkflowError(`${id}: give a reason (up to 500 characters) it was not found`);
+        missingNotes.push(`${field.label}: ${reason}`);
+        result.notFound.push(id);
+        const sectionId = item.section as SectionId;
+        // Keep the user's own value and any AI-filled value; only a blank input records "not found".
+        if (!fields[id] && isBlankValue(setup[sectionId][item.key])) fields[id] = { state: "NOT_FOUND", reason, sources: [], runId, at: stamp };
+      }
+      const limitationsId = "profile.researchLimitations";
+      if (missingNotes.length && (fields[limitationsId]?.state === "AI" || (!fields[limitationsId] && isBlankValue(setup.profile.researchLimitations)))) {
+        const written = String(setup.profile.researchLimitations ?? "").trim();
+        setup.profile.researchLimitations = [written, `Not found: ${missingNotes.join("; ")}.`].filter(Boolean).join("\n");
+        fields[limitationsId] = { state: "AI", sources: [], runId, at: stamp };
+        if (!result.filled.includes(limitationsId)) result.filled.push(limitationsId);
+      }
+      const convokit = defaultSetup("convokit");
+      for (const { id, section, field } of allFields()) {
+        if (STANDARD_FIELDS.has(id) && !fields[id] && isBlankValue(setup[section.id][field.key])) {
+          setup[section.id][field.key] = convokit[section.id][field.key]!;
+          fields[id] = { state: "AI", sources: [], runId, at: stamp };
+          result.filled.push(id);
+        }
+      }
+      this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(setup), JSON.stringify({ fields }), stamp, clientId);
+      return result;
+    })();
+  }
+
+  /** Marks AI-filled inputs as the user's own: given ids ("<section>.<key>"), or every one in a section. */
+  confirmClientFields(clientId: number, target: { ids?: string[]; section?: string }): number {
+    const client = this.requireClient(clientId);
+    const fields = { ...client.context.fields };
+    const ids = Object.keys(fields).filter((id) => fields[id]!.state === "AI"
+      && (target.ids?.includes(id) || (target.section !== undefined && id.startsWith(`${target.section}.`))));
+    for (const id of ids) delete fields[id];
+    this.db.prepare("UPDATE clients SET context = ? WHERE id = ?").run(JSON.stringify({ fields }), clientId);
+    return ids.length;
+  }
+
+  /** Uses a pending AI suggestion as the input's value (then it is the user's choice) or dismisses it. */
+  resolveClientSuggestion(clientId: number, id: string, decision: "use" | "dismiss"): Client {
+    const client = this.requireClient(clientId);
+    const suggestion = client.context.fields[id];
+    if (suggestion?.state !== "SUGGESTED") throw new WorkflowError("No pending suggestion for this input");
+    const fields = { ...client.context.fields };
+    delete fields[id];
+    const setup = structuredClone(client.setup);
+    if (decision === "use") {
+      const [sectionId, key] = id.split(".") as [SectionId, string];
+      setup[sectionId][key] = suggestion.value!;
+    }
+    this.db.prepare("UPDATE clients SET settings = ?, context = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(setup), JSON.stringify({ fields }), now(), clientId);
+    return this.getClient(clientId)!;
+  }
+
+  /**
+   * Drafting may only rely on capabilities the client owner confirmed, so it waits while the
+   * capabilities input is still AI-filled. Returns the reason, or undefined when drafting may run.
+   */
+  draftingBlockedReason(campaignId: number): string | undefined {
+    const campaign = this.getCampaign(campaignId);
+    const client = campaign?.clientId == null ? undefined : this.getClient(campaign.clientId);
+    return client?.context.fields["profile.capabilities"]?.state === "AI"
+      ? `${client.name}'s confirmed capabilities were filled from its website by AI. Review and confirm them on the Clients page before drafting emails.`
+      : undefined;
   }
 
   private requireClient(id: number): Client {
@@ -1471,11 +1607,16 @@ export class OutboundStore {
   }
 
   createWorkflowRun(input: {
-    campaignId: number;
+    campaignId?: number;
+    clientId?: number;
     kind: WorkflowRunKind;
     details?: string;
   }): WorkflowRun {
-    this.requireCampaign(input.campaignId);
+    if ((input.campaignId === undefined) === (input.clientId === undefined)) {
+      throw new WorkflowError("A workflow run belongs to exactly one campaign or client");
+    }
+    if (input.campaignId !== undefined) this.requireCampaign(input.campaignId);
+    else this.requireClient(input.clientId!);
     const active = this.db.prepare(`
       SELECT id FROM workflow_runs WHERE status IN ('PENDING', 'RUNNING') LIMIT 1
     `).get() as { id: number } | undefined;
@@ -1483,15 +1624,21 @@ export class OutboundStore {
 
     const result = this.db.prepare(`
       INSERT INTO workflow_runs (
-        campaign_id, kind, status, details, output, error, requested_at, started_at, finished_at
-      ) VALUES (?, ?, 'PENDING', ?, '', NULL, ?, NULL, NULL)
-    `).run(input.campaignId, input.kind, input.details ?? null, now());
+        campaign_id, client_id, kind, status, details, output, error, requested_at, started_at, finished_at
+      ) VALUES (?, ?, ?, 'PENDING', ?, '', NULL, ?, NULL, NULL)
+    `).run(input.campaignId ?? null, input.clientId ?? null, input.kind, input.details ?? null, now());
     return this.getWorkflowRun(Number(result.lastInsertRowid))!;
   }
 
   getWorkflowRun(id: number): WorkflowRun | undefined {
     const row = this.db.prepare("SELECT * FROM workflow_runs WHERE id = ?").get(id) as Row | undefined;
     return row ? workflowRunFromRow(row) : undefined;
+  }
+
+  /** Client-level runs (the AI context center), newest first. */
+  listClientWorkflowRuns(clientId: number): WorkflowRun[] {
+    return (this.db.prepare("SELECT * FROM workflow_runs WHERE client_id = ? ORDER BY id DESC").all(clientId) as Row[])
+      .map(workflowRunFromRow);
   }
 
   listWorkflowRuns(campaignId?: number): WorkflowRun[] {
@@ -1669,8 +1816,13 @@ function campaignFromRow(row: Row): Campaign {
     clientId: nullableInteger(row, "client_id"), sequence: parseCampaignSequence(nullableText(row, "sequence")) };
 }
 function clientFromRow(row: Row): Client {
+  let context: ClientContext = { fields: {} };
+  try {
+    const raw = row.context ? JSON.parse(text(row, "context")) as Partial<ClientContext> : undefined;
+    if (raw?.fields && typeof raw.fields === "object") context = { fields: raw.fields };
+  } catch { /* unreadable context: treat every input as the user's */ }
   return { id: integer(row, "id"), name: text(row, "name"), setup: resolveSetup(JSON.parse(text(row, "settings"))),
-    createdAt: text(row, "created_at"), updatedAt: text(row, "updated_at") };
+    context, createdAt: text(row, "created_at"), updatedAt: text(row, "updated_at") };
 }
 function companyFromRow(row: Row): Company {
   return { id: integer(row, "id"), campaignId: integer(row, "campaign_id"), name: text(row, "name"),
@@ -1748,7 +1900,7 @@ function emailDeliveryFromRow(row: Row): EmailDelivery {
 }
 function workflowRunFromRow(row: Row): WorkflowRun {
   return {
-    id: integer(row, "id"), campaignId: integer(row, "campaign_id"),
+    id: integer(row, "id"), campaignId: nullableInteger(row, "campaign_id"), clientId: nullableInteger(row, "client_id"),
     kind: text(row, "kind") as WorkflowRun["kind"],
     status: text(row, "status") as WorkflowRun["status"],
     details: nullableText(row, "details"), output: text(row, "output"),

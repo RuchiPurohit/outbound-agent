@@ -93,7 +93,7 @@ describe("Client documents", () => {
     assert.match(buildDocument("doc-product", setup), /## Confirmed capabilities\n\n- threaded replies\n/);
     assert.match(buildDocument("doc-icp", setup), /Priority segments:\n\n- clinics\n/);
     assert.match(buildDocument("doc-icp", setup), /## Additional notes\n\nSkip companies in stealth\./);
-    assert.match(buildStagePrompt("company-discovery", setup), /Read AGENTS\.md, ICP\.md \(client document\), PRODUCT\.md \(client document\)/);
+    assert.match(buildStagePrompt("company-discovery", setup), /Read AGENTS\.md, COMPANY_PROFILE\.md \(client document\), ICP\.md \(client document\), PRODUCT\.md \(client document\)/);
     assert.match(buildStagePrompt("email-generation", setup), /PRODUCT\.md \(client document\), EMAIL_RULES\.md \(client document\)/);
     assert.doesNotMatch(buildStagePrompt("linkedin-profile-research", setup), /client document/);
   });

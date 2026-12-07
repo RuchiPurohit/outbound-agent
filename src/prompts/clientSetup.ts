@@ -21,6 +21,12 @@ export interface SetupField {
   max?: number;
   /** Optional inputs never count as missing. */
   optional?: boolean;
+  /** Subheading the input appears under in its section. */
+  group?: string;
+  /** For the AI context center: where and how to research this input. */
+  research?: string;
+  /** Example shown in an empty input. */
+  placeholder?: string;
   /** The value for the ConvoKit client, taken from today's prompts and docs. */
   convokit: FieldValue;
 }
@@ -92,23 +98,97 @@ const FOLLOW_UP_2 = "Hi <first name>,\n\nLast note from me on this. Two quick op
 export const SECTIONS: readonly SetupSection[] = [
   {
     id: "profile",
-    title: "Client profile",
-    summary: "Who you are selling for. Every stage prompt uses these details.",
+    title: "Company profile",
+    fileName: "COMPANY_PROFILE.md",
+    summary: "Who you sell for: offering, customers, value, competition, and outreach settings. Every research and drafting stage reads it.",
     fields: [
-      { key: "productName", label: "Product name", kind: "text", convokit: "ConvoKit" },
-      { key: "productWebsite", label: "Product website", kind: "text", convokit: "https://convokit.app/" },
-      { key: "productSummary", label: "What the product is", kind: "textarea",
-        convokit: "ConvoKit is hosted chat infrastructure for teams that want chat as a feature, not as their core product. Customers can build and control their own product UI on top of ConvoKit's backend." },
-      { key: "capabilities", label: "Confirmed capabilities", kind: "list", help: "Only what the client has confirmed. Prompts may mention nothing else.",
+      { key: "companyDomain", label: "Company domain", kind: "text", group: "Company", convokit: "convokit.app",
+        research: "The domain of the website you were given, without https:// or paths." },
+      { key: "companyName", label: "Company name", kind: "text", group: "Company", convokit: "ConvoKit",
+        research: "The company's own name as written on its site." },
+      { key: "productName", label: "Product name", kind: "text", group: "Company", convokit: "ConvoKit",
+        research: "The product being sold, as named on the site; same as the company name when there is one product." },
+      { key: "productWebsite", label: "Product website", kind: "text", group: "Company", convokit: "https://convokit.app/",
+        research: "The product's homepage URL." },
+      { key: "productSummary", label: "Company overview", kind: "textarea", group: "Offering",
+        research: "Homepage, product and about pages: 3–5 sentences on what the company provides, for whom, and how.",
+        convokit: "ConvoKit provides hosted conversation (chat) infrastructure for product teams that want to launch chat without building and operating their own messaging backend. It offers a Conversation API for managing users, conversations, participants, and messages, plus realtime delivery and operational tooling through an admin dashboard. ConvoKit emphasizes secure token handoff so app secrets remain server-side, while clients receive scoped user access. It also provides client SDKs and UI options across multiple platforms to help teams ship chat features faster." },
+      { key: "highlights", label: "Top highlighted products or services", kind: "list", group: "Offering",
+        help: "Format each as: Name | what it does.",
+        research: "Product, features, and solutions pages: the 3–6 products or features the site highlights most, as \"Name | what it does\".",
+        convokit: ["Conversation API | Create app users, conversations, participants, and messages through one consistent API contract.",
+          "Realtime delivery | Deliver message updates without building and operating socket infrastructure.",
+          "Secure token handoff | Keep app secrets server-side by exchanging app credentials for scoped user tokens.",
+          "Admin dashboard | Operate chat with workflows for managing apps, credentials, test users, and conversation visibility.",
+          "SDKs and UI libraries | Ship client implementations across mobile and web, including ready-made UI components."] },
+      { key: "howItWorks", label: "What they deliver / how it works", kind: "list", group: "Offering",
+        research: "Docs, how-it-works, and getting-started pages: the steps a customer takes and what they get.",
+        convokit: ["Teams get hosted messaging infrastructure \u201cbehind your product,\u201d including APIs and realtime message delivery.",
+          "Use the Conversation API to create users, conversations, participants, and send messages.",
+          "Configure realtime delivery so clients receive message updates without custom socket operations.",
+          "Implement token handoff: your backend exchanges app credentials for scoped user tokens.",
+          "Clients authenticate with user tokens and then obtain realtime tokens for live messaging.",
+          "Use the admin dashboard as a control plane for operational workflows like credential rotation and inspection.",
+          "Use platform-specific SDKs (e.g., mobile and web) and optional UI libraries to integrate faster."] },
+      { key: "pricing", label: "Pricing model summary", kind: "textarea", group: "Offering",
+        research: "The pricing page: plan names, prices, billing basis, and limits. If pricing is not public, say so.",
+        convokit: "Starter: $99/month (10,000 monthly active users) with unlimited apps included.\nGrowth: $299/month (50,000 monthly active users); Scale: $799/month (200,000 monthly active users)." },
+      { key: "icpSummary", label: "Ideal customer profile", kind: "textarea", group: "Customer profile",
+        research: "Who the site, customers, and pricing tiers point to: company type, size, stage, and situation.",
+        convokit: "Product teams (including SaaS and consumer apps) launching production chat features who need hosted APIs and realtime delivery without owning the messaging backend; organizations pricing tiers map to monthly active users (10k/50k/200k) and support \u201cunlimited apps\u201d per organization." },
+      { key: "buyerRoles", label: "Target roles (buyer vs user)", kind: "textarea", group: "Customer profile",
+        research: "Who decides and pays (buyer) versus who uses the product day to day (users), from the site's audience and docs.",
+        convokit: "Buyer\u2014CTO/VP Engineering, Head of Product, or Engineering Manager owning platform decisions; User\u2014backend engineers implementing token handoff and API integration, plus frontend/mobile engineers using SDKs/UI components; support/ops teams using the admin dashboard for investigation." },
+      { key: "locations", label: "Selling locations and industries", kind: "textarea", group: "Customer profile",
+        research: "Regions, languages, currencies, and industries the site names. If none are stated, say \"Not explicitly stated\" and give the general applicability.",
+        convokit: "Not explicitly stated on the site; general applicability to any teams building consumer or B2B software with embedded chat." },
+      { key: "antiPersonas", label: "Anti-personas / bad fit", kind: "textarea", group: "Customer profile",
+        research: "Who the product is clearly not for, from its positioning, limits, and what it does not do.",
+        convokit: "Teams that require full self-hosted control of messaging infrastructure (ConvoKit is positioned as hosted). Teams needing channel-agnostic omnichannel messaging across external messaging platforms are not explicitly described here; ConvoKit is described as an in-app conversation/chat layer behind a product." },
+      { key: "painPoints", label: "Pain points", kind: "list", group: "Key benefits & outcomes",
+        research: "The problems the site says it solves for customers.",
+        convokit: ["Avoid building and maintaining a full messaging backend (API + realtime + ops).",
+          "Keep application secrets out of client apps via secure token handoff.",
+          "Reduce engineering effort to integrate chat across mobile, web, and server stacks.",
+          "Improve support and engineering troubleshooting with operational visibility into conversation state.",
+          "Prevent heavy operational burden by using an admin control plane for chat management."] },
+      { key: "valueProps", label: "Value proposition", kind: "list", group: "Key benefits & outcomes",
+        research: "The outcomes and benefits the site promises.",
+        convokit: ["Faster launch of production-ready chat by outsourcing messaging infrastructure to ConvoKit.",
+          "Secure auth model: app secrets remain on the backend while clients use scoped tokens.",
+          "Lower operational overhead by providing realtime delivery and an admin dashboard for ongoing management.",
+          "Scalable pricing per organization with tiers based on monthly active users and included unlimited apps."] },
+      { key: "advantage", label: "Advantage over competitors", kind: "textarea", group: "Unique characteristics",
+        research: "How the site positions itself against alternatives (comparison pages, \"why us\", build-vs-buy).",
+        convokit: "ConvoKit positions itself as hosted chat infrastructure that combines a Conversation API, realtime delivery, secure token handoff, SDKs/UI libraries, and an admin dashboard \u201ccontrol plane\u201d in one system. How they compete: it competes with other messaging/chat infrastructure providers by reducing build-vs-buy effort and operational complexity while keeping secure authentication practices and cross-platform integrations in-house through ConvoKit." },
+      { key: "competitors", label: "Primary competitors", kind: "textarea", group: "Unique characteristics",
+        research: "Competitors named on the site (comparison or alternatives pages), then reputable third-party listings such as G2 or Capterra, with sources. If none are named, describe the competitor category.",
+        convokit: "Competitor landscape: Typically competes with other chat/conversation API and realtime messaging infrastructure providers focused on in-app messaging for product teams." },
+      { key: "socialProof", label: "Social proof", kind: "list", group: "Social proof", optional: true,
+        help: "Customer names, results, and testimonials, with the person's name and title when possible.",
+        research: "Customer logos, case studies, and testimonials: customer name, specific result, and the quoted person's name and title. Never invent; mark not found if the site has none.",
+        convokit: [] },
+      { key: "cta", label: "CTA", kind: "text", group: "Other details",
+        research: "The primary call to action on the homepage (e.g. \"Start 7-day trial\", \"Book a demo\").",
+        convokit: "Start 7-day trial" },
+      { key: "researchLimitations", label: "Research limitations", kind: "textarea", group: "Other details", optional: true,
+        research: "Pages you could not open and points you could not find, and why. Filled automatically from inputs you mark not found.",
+        convokit: "Some first-party subpages (e.g., /about, /products) were not accessible via the browsing tool, so this profile relies primarily on the accessible root site and accessible first-party legal/pricing pages." },
+      { key: "profileSources", label: "Sources", kind: "list", group: "Other details",
+        research: "Every page this profile relies on, one URL per line.",
+        convokit: ["https://convokit.app/", "https://convokit.app/pricing", "https://convokit.app/privacy"] },
+      { key: "capabilities", label: "Confirmed capabilities", kind: "list", group: "Outreach settings", help: "Only what the client has confirmed. Emails may claim nothing else, even if the profile above mentions it.",
+        research: "Specific things the product does today, stated on the site (features, platforms, integrations). Roadmap, beta, or \"coming soon\" items go in not-yet-available.",
         convokit: ["hosted conversation APIs", "participant management and access controls", "realtime message delivery",
           "custom UI support", "Flutter support", "React web support", "React Native support",
           "webhooks, including event delivery suitable for analytics integrations",
           "signed, retried message.created webhooks that carry the message and its recipient IDs, so a customer can notify recipients by email or Slack in their own product",
           "audit trails"] },
-      { key: "notYetAvailable", label: "Not yet available (never mention)", kind: "list", optional: true,
+      { key: "notYetAvailable", label: "Not yet available (never mention)", kind: "list", optional: true, group: "Outreach settings",
+        research: "Roadmap, beta, waitlist, or \"coming soon\" items the site mentions.",
         convokit: ["email notifications to a team when a website visitor writes in the chat widget's support inbox"] },
-      { key: "senderName", label: "Sender name (signature)", kind: "text", convokit: "Ruchi" },
-      { key: "referenceDocs", label: "Other files to read first", kind: "list", optional: true,
+      { key: "senderName", label: "Sender name (signature)", kind: "text", group: "Outreach settings", convokit: "Ruchi" },
+      { key: "referenceDocs", label: "Other files to read first", kind: "list", optional: true, group: "Outreach settings",
         help: "Repository paths. The client's Product profile, ICP, and Email rules documents are listed automatically.",
         convokit: ["AGENTS.md"] },
     ],
@@ -317,6 +397,12 @@ export const DOCUMENTS: readonly SetupSection[] = [
       { key: "demo", label: "Live demo description", kind: "textarea", optional: true,
         convokit: "A no-signup demo runs at https://convokit.app/demo. The visitor plays both people in a real ConvoKit conversation: they type in the left window and it arrives in the right window instantly, with typing indicators and history. A QR code makes their phone the second screen. The client code behind it is shown on the same page. Demo messages are deleted after 15 minutes." },
       { key: "demoLinkRules", label: "Demo link rules", kind: "list", optional: true,
+        help: "How to fill each part of the demo link (set under Follow-up generation) for a prospect, one rule per part. "
+          + "Example: with the link https://acme.com/demo?company=<Company>&usecase=<scenario>, the rules could be "
+          + "\"company: the prospect's name as they write it (HubSpot, not hubspot)\" and "
+          + "\"usecase: sales for revenue teams, support for help desks; leave it out when neither fits\". "
+          + "For prospect Pat at HubSpot, that gives https://acme.com/demo?company=HubSpot&usecase=sales. Leave empty if the link has no parts to fill.",
+        placeholder: "company: the prospect's name as they write it (HubSpot, not hubspot)\nusecase: sales for revenue teams, support for help desks; leave it out when neither fits",
         convokit: ["`for` puts the company's name in the page headings. Use the company's own capitalization (`ToolJet`, not `tooljet`); only letters, digits, spaces, and hyphens are shown.",
           "`s` picks one scenario per segment. Omit it when no scenario fits; the page then shows the generic live chat."] },
       { key: "claimLimits", label: "Claim limits", kind: "textarea",
@@ -523,6 +609,69 @@ export function sequenceIssues(steps: SequenceStep[]): string[] {
     ? [`Step ${index + 2} (${step.name}) has no ${step.kind === "email" ? "template" : "instructions"}`] : []);
 }
 
+/** Inputs only the user can fill: the AI context center never sets them. */
+export const MANUAL_ONLY_FIELDS = new Set(["profile.senderName"]);
+
+/** Inputs whose values are the same for every client: blank ones get ConvoKit's value when context is generated. */
+export const STANDARD_FIELDS = new Set([
+  "profile.referenceDocs", "email-discovery.addressSources", "email-discovery.patternEvidenceSources",
+  "linkedin-profile-research.searchQuery", "linkedin-profile-research.matchRule", "linkedin-profile-research.notProfiles",
+  "email-generation.bannedPhrases", "follow-up-generation.bannedPhrases",
+]);
+
+/** Factual inputs the context center may set only with at least one source URL. */
+export const SOURCED_FIELDS = new Set([
+  "profile.productSummary", "profile.highlights", "profile.howItWorks", "profile.pricing", "profile.competitors",
+  "profile.socialProof", "profile.cta", "profile.capabilities", "profile.notYetAvailable",
+  "doc-product.officialSources", "doc-product.demo",
+]);
+
+/**
+ * Company-profile points every context run must cover: each must be filled or reported as
+ * not found with a reason, so no point is silently skipped.
+ */
+export const PROFILE_RESEARCH_FIELDS = [
+  "companyDomain", "companyName", "productName", "productWebsite", "productSummary", "highlights", "howItWorks", "pricing",
+  "icpSummary", "buyerRoles", "locations", "antiPersonas", "painPoints", "valueProps", "advantage", "competitors",
+  "socialProof", "cta", "profileSources", "capabilities", "notYetAvailable",
+].map((key) => `profile.${key}`);
+
+/** Checks a value proposed for an input (e.g. by the AI context center) and normalizes it. */
+export function coerceFieldValue(sectionId: SectionId, key: string, value: unknown): FieldValue {
+  const field = getSection(sectionId)?.fields.find((item) => item.key === key);
+  if (!field) throw new Error(`Unknown input ${sectionId}.${key}`);
+  if (field.kind === "list") {
+    if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) throw new Error(`${field.label} must be a list of strings`);
+    const items = value.map((item) => item.trim()).filter(Boolean);
+    if (items.length > 60 || items.some((item) => item.length > 1000)) throw new Error(`${field.label}: at most 60 items of up to 1000 characters`);
+    return items;
+  }
+  if (field.kind === "number") {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < (field.min ?? 0) || value > (field.max ?? 10_000)) {
+      throw new Error(`${field.label} must be a whole number from ${field.min ?? 0} to ${field.max ?? 10_000}`);
+    }
+    return value;
+  }
+  if (field.kind === "checkbox") {
+    if (typeof value !== "boolean") throw new Error(`${field.label} must be true or false`);
+    return value;
+  }
+  if (typeof value !== "string") throw new Error(`${field.label} must be text`);
+  const text = value.replace(/\r\n/g, "\n").trim();
+  if (text.length > (field.kind === "text" ? 1000 : 10_000)) throw new Error(`${field.label} is too long`);
+  return text;
+}
+
+/** True when an input holds nothing yet: empty text or an empty list. */
+export function isBlankValue(value: FieldValue | undefined): boolean {
+  return value === undefined || (Array.isArray(value) ? value.length === 0 : typeof value === "string" && !value.trim());
+}
+
+/** Every input as "<section>.<key>", in page order, with its definition. */
+export function allFields(): { id: string; section: SetupSection; field: SetupField }[] {
+  return ALL_SECTIONS.flatMap((section) => section.fields.map((field) => ({ id: `${section.id}.${field.key}`, section, field })));
+}
+
 /** Parses one section's form submission; throws a readable error for invalid input. */
 export function parseSectionForm(sectionId: SectionId, form: { get(name: string): string | null }): Record<string, FieldValue> {
   const section = getSection(sectionId)!;
@@ -570,18 +719,21 @@ function reader(setup: ClientSetup, sectionId: SectionId) {
 }
 
 /** Which client documents each stage reads, matching what the runner gives it today. */
-export const STAGE_DOCUMENTS: Record<StageId, DocumentId[]> = {
-  "company-discovery": ["doc-icp", "doc-product"],
-  "contact-discovery": ["doc-icp"],
+/** A generated client document: the company profile, or one of the three document sections. */
+export type GeneratedDocumentId = DocumentId | "profile";
+
+export const STAGE_DOCUMENTS: Record<StageId, GeneratedDocumentId[]> = {
+  "company-discovery": ["profile", "doc-icp", "doc-product"],
+  "contact-discovery": ["profile", "doc-icp"],
   "linkedin-profile-research": [],
   "email-discovery": ["doc-icp"],
-  "prospect-research": ["doc-icp"],
-  "email-generation": ["doc-product", "doc-email-rules"],
-  "follow-up-generation": ["doc-product", "doc-email-rules"],
+  "prospect-research": ["profile", "doc-icp"],
+  "email-generation": ["profile", "doc-product", "doc-email-rules"],
+  "follow-up-generation": ["profile", "doc-product", "doc-email-rules"],
 };
 
 /** Where a run wrote each client document, so a stage prompt can name the real file. */
-export type DocumentPaths = Partial<Record<DocumentId, string>>;
+export type DocumentPaths = Partial<Record<GeneratedDocumentId, string>>;
 let documentPaths: DocumentPaths = {};
 
 function header(setup: ClientSetup, title: string, stage: StageId): string {
@@ -1040,7 +1192,105 @@ function scenarioTable(lines: string[]): string {
     })].join("\n");
 }
 
-const DOCUMENT_BUILDERS: Record<DocumentId, (setup: ClientSetup) => string> = {
+const DOCUMENT_BUILDERS: Record<GeneratedDocumentId, (setup: ClientSetup) => string> = {
+  profile: (setup) => {
+    const p = reader(setup, "profile");
+    const list = (key: string, numbered = false) => p.has(key) ? p.bullets(key, numbered) : p.bullets(key);
+    const social = setup.profile.socialProof as string[];
+    const limitations = String(setup.profile.researchLimitations ?? "").trim();
+    return `# Company profile: ${p.text("companyName")}
+
+<!-- Generated from the client setup page. Edit the inputs there, not this file. -->
+
+## Company domain
+
+${p.text("companyDomain")}
+
+## Company name
+
+${p.text("companyName")}
+
+## Offering
+
+### Company overview
+
+${p.text("productSummary")}
+
+### Top highlighted products or services
+
+${list("highlights", true)}
+
+### What they deliver / how it works
+
+${list("howItWorks")}
+
+### Pricing model summary
+
+${p.text("pricing")}
+
+## Customer profile
+
+### Ideal customer profile
+
+${p.text("icpSummary")}
+
+### Target roles (buyer vs user)
+
+${p.text("buyerRoles")}
+
+### Selling locations and industries
+
+${p.text("locations")}
+
+### Anti-personas / bad fit
+
+${p.text("antiPersonas")}
+
+## Key benefits & outcomes
+
+### Pain points
+
+${list("painPoints")}
+
+### Value proposition
+
+${list("valueProps")}
+
+## Unique characteristics
+
+### Advantage over competitors
+
+${p.text("advantage")}
+
+### Primary competitors
+
+${p.text("competitors")}
+
+## Social proof
+
+${social.length ? p.bullets("socialProof") : "No customer names, results, or testimonials found on the site."}
+
+## Other details
+
+### CTA
+
+${p.text("cta")}
+
+### Additional information
+${limitations ? `\nResearch limitations: ${limitations}\n` : ""}
+Sources:
+
+${list("profileSources")}
+
+## For outreach
+
+This profile is context for research and drafting. Emails may claim only these
+confirmed capabilities, never other details above unless they are listed here:
+
+${p.bullets("capabilities")}
+${(setup.profile.notYetAvailable as string[]).length ? `\nNot yet available (never mention):\n\n${p.bullets("notYetAvailable")}\n` : ""}`;
+  },
+
   "doc-product": (setup) => {
     const profile = reader(setup, "profile");
     const d = reader(setup, "doc-product");
@@ -1073,6 +1323,7 @@ ${demo}
 
 Link format: \`${followUp.text("demoLink")}\`
 ${(setup["doc-product"].demoLinkRules as string[]).length ? `\n${d.bullets("demoLinkRules")}\n` : ""}${scenarios.length ? `\n${scenarioTable(scenarios)}\n` : ""}` : ""}
+
 ## Not yet available
 
 ${notYet.length ? `Do not mention these in outreach until this file lists them as confirmed:\n\n${profile.bullets("notYetAvailable")}` : "Nothing is listed. Still mention only the confirmed capabilities above."}
@@ -1349,6 +1600,6 @@ ${notesBlock(setup, "doc-email-rules")}`;
 };
 
 /** A client document (e.g. ICP.md) built from its inputs and related stage inputs. */
-export function buildDocument(id: DocumentId, setup: ClientSetup): string {
+export function buildDocument(id: GeneratedDocumentId, setup: ClientSetup): string {
   return DOCUMENT_BUILDERS[id](setup);
 }
