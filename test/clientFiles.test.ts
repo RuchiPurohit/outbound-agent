@@ -1,3 +1,4 @@
+// Tests for client files, which are the prompts and documents that are written to disk for a workflow run and referenced in the workflow's prompt.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -28,16 +29,20 @@ function fixture(client: "convokit" | "acme" | "none") {
   const contact = store.createContact({ companyId: company.id, name: "Pat" });
   store.reviewContact(contact.id, "APPROVED");
   store.recordEmailDiscovery({ contactId: contact.id, emailStatus: "PUBLICLY_LISTED", email: "pat@example.com", sourceUrl: "https://example.com/team" });
-  const research = store.saveProspectResearch({ contactId: contact.id,
+  const research = store.saveProspectResearch({
+    contactId: contact.id,
     signals: [{ signal: "Launched shared workspaces", sourceUrl: "https://example.com/launch" }],
-    strongestSignalIndex: 0, painHypothesis: "May need conversations", relevance: "Chat" });
+    strongestSignalIndex: 0, painHypothesis: "May need conversations", relevance: "Chat"
+  });
   const runsRoot = mkdtempSync(join(tmpdir(), "client-runs-"));
   const prompts: string[] = [];
   const launch = async (request: WorkflowRequest) => {
-    launchWorkflow(db, request, { runsRoot, resolveExecutable: () => "simulated-codex", spawnProcess: (_e, args) => {
-      prompts.push(args[args.length - 1]!);
-      return spawn(process.execPath, ["-e", "0"]);
-    } });
+    launchWorkflow(db, request, {
+      runsRoot, resolveExecutable: () => "simulated-codex", spawnProcess: (_e, args) => {
+        prompts.push(args[args.length - 1]!);
+        return spawn(process.execPath, ["-e", "0"]);
+      }
+    });
     await settle(store);
     return prompts.at(-1)!;
   };
