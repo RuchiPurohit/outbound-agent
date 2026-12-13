@@ -1,3 +1,4 @@
+//Tests for client context center, which is the workflow that reads a client's website and extra pages, fills in the client setup and context fields, and pauses email drafting until the user confirms the AI-filled capabilities.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
