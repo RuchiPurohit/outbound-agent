@@ -44,6 +44,9 @@ async function sentFixture() {
   return { db, store, campaign, contact, first, firstDelivery, sending, requests, backdate };
 }
 
+// Covers follow-up lists and generation selection, approval and send timing, threaded
+// delivery, recipient/transport checks, and cancellation after replies or bounces,
+// including do-not-contact enforcement and test follow-ups.
 describe("Follow-ups", () => {
   it("moves sent emails to the follow-ups tab and keeps follow-ups out of first-touch lists", async () => {
     const f = await sentFixture();
