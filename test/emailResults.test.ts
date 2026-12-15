@@ -4,6 +4,8 @@ import { openDatabase } from "../src/db/database.js";
 import { OutboundStore } from "../src/db/store.js";
 import { renderEmailResults } from "../src/web/emailResults.js";
 
+// Covers email discovery result rendering (evidence links, escaped names, status labels,
+// guesses, and empty states) and validation/persistence of manually confirmed emails.
 describe("Email discovery results", () => {
   it("renders persisted addresses with email evidence, not role evidence", () => {
     const db = openDatabase(":memory:");
