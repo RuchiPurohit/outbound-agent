@@ -1,3 +1,4 @@
+//Tests for the client setup prompts and documents, and for the OutboundStore client management functions.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { openDatabase } from "../src/db/database.js";
@@ -41,8 +42,10 @@ describe("Client setup prompts", () => {
   });
 
   it("parses form input and rejects out-of-range numbers", () => {
-    const form = new URLSearchParams({ tone: "  plain  ", targetWords: "90", maxWords: "120",
-      structure: "Hi <first name>,\r\n\r\n Observation \n", bannedPhrases: "" });
+    const form = new URLSearchParams({
+      tone: "  plain  ", targetWords: "90", maxWords: "120",
+      structure: "Hi <first name>,\r\n\r\n Observation \n", bannedPhrases: ""
+    });
     const values = parseSectionForm("email-generation", form);
     assert.equal(values.tone, "plain");
     assert.equal(values.targetWords, 90);
