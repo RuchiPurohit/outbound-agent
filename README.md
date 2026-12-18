@@ -2,6 +2,38 @@
 
 An agent for managing outbound sales campaigns: sourcing companies and contacts, running campaigns, and sending email.
 
+## Dashboard
+
+Run `npm run dashboard` and open http://127.0.0.1:3000. The screenshots below use
+fictional demo data.
+
+**Client setup**: per-client profile, documents, and stage prompts, with an AI
+context center that fills inputs from the client's website.
+
+![Client setup](docs/screenshots/clients.png)
+
+**Campaign pipeline**: scored companies with chat-feature evidence and a sales
+thesis, each waiting for human approval.
+
+![Campaign pipeline](docs/screenshots/campaign.png)
+
+**Email discovery**: sourced addresses, labelled guesses, and SMTP check results.
+
+![Email discovery](docs/screenshots/email-discovery.png)
+
+**Draft review**: every draft cites a sourced signal and stays a draft until you
+approve it.
+
+![Draft review](docs/screenshots/draft-review.png)
+
+**Sequence**: the first email plus timed follow-up steps for the campaign.
+
+![Sequence](docs/screenshots/sequence.png)
+
+**Sent & follow-ups**: threaded follow-up drafts that unlock once their step is due.
+
+![Sent and follow-ups](docs/screenshots/follow-ups.png)
+
 ## Structure
 
 - `src/db/` — data storage/access
